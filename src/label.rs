@@ -996,9 +996,9 @@ impl<'a> MarkdownLabel<'a> {
           let before_y = ui.available_rect_before_wrap().min.y;
           let image = if width.is_some() || height.is_some() {
             let size = crate::image::image_size(ui, url, *width, *height, ui.available_width());
-            crate::image::sized_image(url, size)
+            crate::image::sized_image(url, alt, size)
           } else {
-            egui::Image::new(url.as_ref()).max_width(ui.available_width()).show_loading_spinner(true)
+            crate::image::unsized_image(url, alt, ui.available_width())
           };
           let (response, clicked) = crate::image::add_image(
             ui,
