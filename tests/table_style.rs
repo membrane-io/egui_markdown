@@ -15,6 +15,9 @@ const TABLE: &str = "\
 | Table | 1 | Wide |
 ";
 
+/// A table with no body rows, as a streamed table is before its first row.
+const HEADER_ONLY: &str = "| Alpha | Beta |\n|---|---|\n";
+
 /// A style with a distinct color and size for each field. A markdown table has no hovered row, no selected
 /// row and no resizable column, so the red of those fields must not show.
 fn table_style() -> TableStyle {
@@ -47,4 +50,15 @@ fn a_table_follows_the_table_style() {
     harness.fit_contents();
     results.add(harness.try_snapshot(format!("table_style/{name}")));
   }
+}
+
+/// A table with no body rows ends at its header.
+#[test]
+fn a_header_only_table_follows_the_table_style() {
+  let mut harness = Harness::builder().with_size([400.0, 300.0]).with_theme(Theme::Light).build_ui(|ui| {
+    ui.visuals_mut().table = table_style();
+    MarkdownLabel::new(Id::NULL.with("header_only"), HEADER_ONLY).show(ui);
+  });
+  harness.fit_contents();
+  harness.snapshot("table_style/header_only");
 }
