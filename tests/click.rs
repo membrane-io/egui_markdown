@@ -461,25 +461,30 @@ fn a_linked_image_link_uses_the_link_handler() {
   }
 }
 
+/// Hover and click `at` a point of `text` in a label that is not interactable, and check that nothing reacts.
+fn assert_not_interactable(text: &str, at: fn(Rect) -> Pos2) {
+  let handler = ClickRecorder::default();
+  let result = hover_and_click_in(&Context::default(), text, Some(&handler), false, false, PointerButton::Primary, at);
+  assert_ne!(result.cursor, CursorIcon::PointingHand, "{text:?}");
+  assert!(!result.tooltip, "{text:?}");
+  assert!(result.urls.is_empty(), "{text:?}: {:?}", result.urls);
+  assert!(!result.link_clicked, "{text:?}");
+  assert!(handler.hrefs.borrow().is_empty(), "{text:?}: {:?}", handler.hrefs.borrow());
+}
+
 /// Without the `images` feature, a label that is not interactable does not open a linked image link, as for a
-/// link in the text. A link in a table cell does not open either.
+/// link in the text.
 #[cfg(not(feature = "images"))]
 #[test]
 fn a_click_on_a_linked_image_link_in_a_label_that_is_not_interactable_opens_nothing() {
-  for (text, at) in [
-    (LINKED_IMAGE.to_owned(), on_first_row as fn(Rect) -> Pos2),
-    (table_with_link(LINKED_IMAGE), on_cell_link),
-    (table_with_link("[cell link](https://cell.example)"), on_cell_link),
-  ] {
-    let handler = ClickRecorder::default();
-    let result =
-      hover_and_click_in(&Context::default(), &text, Some(&handler), false, false, PointerButton::Primary, at);
-    assert_ne!(result.cursor, CursorIcon::PointingHand, "{text:?}");
-    assert!(!result.tooltip, "{text:?}");
-    assert!(result.urls.is_empty(), "{text:?}: {:?}", result.urls);
-    assert!(!result.link_clicked, "{text:?}");
-    assert!(handler.hrefs.borrow().is_empty(), "{text:?}: {:?}", handler.hrefs.borrow());
-  }
+  assert_not_interactable(LINKED_IMAGE, on_first_row);
+  assert_not_interactable(&table_with_link(LINKED_IMAGE), on_cell_link);
+}
+
+/// A label that is not interactable does not open a link in a table cell, with or without the `images` feature.
+#[test]
+fn a_click_on_a_link_in_a_table_cell_of_a_label_that_is_not_interactable_opens_nothing() {
+  assert_not_interactable(&table_with_link("[cell link](https://cell.example)"), on_cell_link);
 }
 
 /// A PNG image of `width` by `height` pixels.
