@@ -115,3 +115,30 @@ fn a_sizing_pass_measures_the_size_of_a_table() {
     assert_eq!(framed_rect(&ctx, md, true), framed_rect(&ctx, md, false), "{md:?}");
   }
 }
+
+/// A table outside the view takes the height of its last render, unless the sizes in `Visuals::table` changed.
+#[test]
+fn a_culled_table_follows_the_table_style() {
+  let md = format!("{}| a | b |\n|---|---|\n| 1 | 2 |\n", "Intro.\n\n".repeat(40));
+  let height = |ctx: &Context| {
+    let mut height = 0.0;
+    frame(ctx, vec2(300.0, 100.0), |ui| {
+      let top = ui.min_rect().top();
+      MarkdownLabel::new(Id::NULL.with("culled"), &md).show(ui);
+      height = ui.min_rect().bottom() - top;
+    });
+    height
+  };
+  let wider_margins = |ctx: &Context| ctx.all_styles_mut(|s| s.visuals.table.cell_margin = egui::Margin::same(20));
+
+  let ctx = Context::default();
+  height(&ctx);
+  height(&ctx);
+  wider_margins(&ctx);
+  let culled = height(&ctx);
+
+  let fresh = Context::default();
+  wider_margins(&fresh);
+  height(&fresh);
+  assert_eq!(culled, height(&fresh));
+}

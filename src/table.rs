@@ -9,12 +9,12 @@ use egui_extras::{Column, TableBuilder};
 
 use crate::layout::{append_link_to_job, render_link_in_ui};
 use crate::link::LinkHandler;
-use crate::style::{InlineCodeStyle, TableStyle};
+use crate::style::InlineCodeStyle;
 use crate::types::{Alignment, ImageLink, TableData, Token, TokenStyle};
 
-/// Render a markdown table using `egui_extras::TableBuilder`. Return the rect that the table allocated, and
-/// whether a link in a cell received a click. When `interactable` is `false`, a link has no hover and no
-/// click, and an image in a link is a plain image.
+/// Render a markdown table using `egui_extras::TableBuilder`, styled by [`egui::Visuals::table`]. Return the
+/// rect that the table allocated, and whether a link in a cell received a click. When `interactable` is
+/// `false`, a link has no hover and no click, and an image in a link is a plain image.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn show_table(
   ui: &mut Ui,
@@ -23,7 +23,6 @@ pub(crate) fn show_table(
   font_id: &FontId,
   color: Color32,
   inline_code_style: &InlineCodeStyle,
-  table_style: &TableStyle,
   link_handler: Option<&dyn LinkHandler>,
   interactable: bool,
 ) -> (Rect, bool) {
@@ -32,12 +31,14 @@ pub(crate) fn show_table(
     return (Rect::NOTHING, false);
   }
 
+  let table_style = ui.visuals().table;
+  let outline = table_style.outer_stroke;
+  let margin_x = table_style.cell_margin.sum().x;
   let hyperlink_color = ui.visuals().hyperlink_color;
   let strong_color = ui.visuals().strong_text_color();
   let bold_family = FontFamily::Name("bold".into());
   let has_bold = ui.ctx().fonts(|f| f.families().contains(&bold_family));
 
-  let pad = table_style.cell_padding;
   let cell_style = CellStyle {
     font_id,
     color,
@@ -47,103 +48,82 @@ pub(crate) fn show_table(
     inline_code_style,
     link_handler,
     interactable,
-    max_image_width: (ui.available_width() - pad[0] - pad[2]).max(0.0),
+    max_image_width: (ui.available_width() - margin_x - 2.0 * outline.width).max(0.0),
   };
-  let measured = measure_table(ui, data, &cell_style, pad);
+  let Measured { col_widths, header_h, row_heights } = measure_table(ui, data, &cell_style);
 
-  let stroke = (table_style.stroke_width > 0.0)
-    .then(|| Stroke::new(table_style.stroke_width, ui.visuals().widgets.noninteractive.bg_stroke.color));
-  let last_body = data.rows.len().saturating_sub(1);
-  let cell_margin = egui::Margin { left: pad[0] as i8, top: pad[1] as i8, right: pad[2] as i8, bottom: pad[3] as i8 };
-  let col_widths = measured.col_widths;
-  let header_h = measured.header_h;
-  let row_heights = measured.row_heights;
-  let table_size = Vec2::new(col_widths.iter().sum(), header_h + row_heights.iter().sum::<f32>());
-  let radius = table_style.corner_radius.round() as u8;
+  // `egui_extras` takes inner sizes, without the cell margins and the lines.
+  let table_width = col_widths.iter().map(|w| w + margin_x).sum::<f32>()
+    + (num_cols - 1) as f32 * table_style.column_stroke.width
+    + 2.0 * outline.width;
+  let outer_radius = table_style.corner_radius + CornerRadius::same(outline.width.round() as u8);
 
-  // The scroll bar of a table wider than the space floats over the bottom row, inside the border of the table. egui
-  // puts a horizontal bar at the bottom of the scroll area and gives `scroll_bar_rect` only its x range, so that area
-  // has no bottom margin, and the bar stops before the rounded corners. A table that fits has no bar, and keeps the
-  // bottom margin of 4 pt.
-  let scrolls = table_size.x > ui.available_width();
-  let visible = Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width().min(table_size.x), table_size.y));
-  let corner_inset = f32::from(radius) + stroke.map_or(0.0, |s| s.width);
+  // The scroll bar of a table wider than the space floats over the bottom row, inside the outline of the table.
+  // egui puts a horizontal bar at the bottom of the scroll area and gives `scroll_bar_rect` only its x range, so
+  // that area has no bottom margin, and the bar stops before the rounded corners. A table that fits has no bar,
+  // and keeps the bottom margin of 4 pt.
+  let scrolls = table_width > ui.available_width();
+  let visible = Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width().min(table_width), 0.0));
+  let corner_inset = f32::from(outer_radius.sw.max(outer_radius.se));
   let mut link_clicked = false;
   let output = ScrollArea::horizontal()
     .id_salt(id.with("scroll"))
     .content_margin(Margin { top: 0, right: 0, bottom: if scrolls { 0 } else { 4 }, left: 0 })
     .scroll_bar_rect(visible.shrink2(Vec2::new(corner_inset, 0.0)))
     .show(ui, |ui| {
-      let mut paint_table = |ui: &mut Ui| {
-        if stroke.is_some() {
-          ui.spacing_mut().item_spacing = Vec2::ZERO;
-        }
-        let mut builder = TableBuilder::new(ui)
-          .id_salt(id)
-          .striped(false)
-          .vscroll(false)
-          .min_scrolled_height(0.0)
-          .cell_layout(Layout::left_to_right(Align::Center));
-        for &w in &col_widths {
-          builder = builder.column(Column::exact(w));
-        }
-        builder
-          .header(header_h, |mut header| {
-            for (col_idx, cell_tokens) in data.headers.iter().enumerate() {
-              let align = data.alignments.get(col_idx).copied().unwrap_or(Alignment::None);
-              header.col(|ui| {
-                padded_cell(ui, cell_margin, |ui| {
+      // `paint_table_chrome` paints the outline of the visible part of the table, also on an edge that the
+      // scroll area cuts.
+      ui.visuals_mut().table.outer_stroke = Stroke::NONE;
+      let inside_outline = ui.available_rect_before_wrap().shrink(outline.width);
+      let cells = ui
+        .scope_builder(UiBuilder::new().max_rect(inside_outline), |ui| {
+          let mut builder = TableBuilder::new(ui)
+            .id_salt(id)
+            .vscroll(false)
+            .min_scrolled_height(0.0)
+            .cell_layout(Layout::left_to_right(Align::Center));
+          for &w in &col_widths {
+            builder = builder.column(Column::exact(w));
+          }
+          builder
+            .header(header_h, |mut header| {
+              for (col_idx, cell_tokens) in data.headers.iter().enumerate() {
+                let align = data.alignments.get(col_idx).copied().unwrap_or(Alignment::None);
+                header.col(|ui| {
                   link_clicked |= render_cell(ui, cell_tokens, &cell_style, true, align);
                 });
-                if let Some(stroke) = stroke {
-                  paint_cell_separators(ui, ui.max_rect(), stroke, col_idx + 1 == num_cols, data.rows.is_empty());
-                }
-              });
-            }
-          })
-          .body(|body| {
-            body.heterogeneous_rows(row_heights.iter().copied(), |mut row| {
-              let row_idx = row.index();
-              let row_data = &data.rows[row_idx];
-              for (col_idx, cell_tokens) in row_data.iter().enumerate() {
-                let align = data.alignments.get(col_idx).copied().unwrap_or(Alignment::None);
-                row.col(|ui| {
-                  padded_cell(ui, cell_margin, |ui| {
+              }
+            })
+            .body(|body| {
+              body.heterogeneous_rows(row_heights.iter().copied(), |mut row| {
+                let row_data = &data.rows[row.index()];
+                for (col_idx, cell_tokens) in row_data.iter().enumerate() {
+                  let align = data.alignments.get(col_idx).copied().unwrap_or(Alignment::None);
+                  row.col(|ui| {
                     link_clicked |= render_cell(ui, cell_tokens, &cell_style, false, align);
                   });
-                  if let Some(stroke) = stroke {
-                    paint_cell_separators(ui, ui.max_rect(), stroke, col_idx + 1 == num_cols, row_idx == last_body);
-                  }
-                });
-              }
+                }
+              });
             });
-          });
-      };
-
-      let top_left = ui.cursor().min;
-      paint_table(ui);
-      Rect::from_min_size(top_left, table_size)
+        })
+        .response
+        .rect;
+      let table_rect = cells.expand(outline.width);
+      ui.advance_cursor_after_rect(table_rect);
+      table_rect
     });
 
-  paint_table_chrome(ui, output.inner, output.inner_rect, stroke, radius);
+  paint_table_chrome(ui, output.inner, output.inner_rect, outline, outer_radius);
   // The scroll area shrinks `inner_rect` to the content before it allocates.
   let size = Vec2::new(output.inner_rect.width().min(output.content_size.x), output.content_size.y);
   (Rect::from_min_size(output.inner_rect.min, size), link_clicked)
 }
 
-fn padded_cell(ui: &mut Ui, margin: Margin, add: impl FnOnce(&mut Ui)) {
-  let cell = ui.max_rect();
-  ui.scope_builder(UiBuilder::new().max_rect(cell - margin), add);
-  // In a sizing pass, `egui_extras` allocates only the rect that the cell contents used. The cell uses its whole rect,
-  // so a sizing pass measures the size that a normal pass shows.
-  ui.expand_to_include_rect(cell);
-}
-
-/// Paint the outer stroke of the visible part of the table, and a light inner shadow on each edge that the
+/// Paint the outline of the visible part of the table, and a light inner shadow on each edge that the
 /// view cuts. `viewport` is `ScrollAreaOutput::inner_rect`, the available rect before the scroll area
 /// shrinks it, so the height comes from the table and the width from the view. The visible rect always has
 /// rounded corners, also at a cut edge.
-fn paint_table_chrome(ui: &Ui, table_rect: Rect, viewport: Rect, stroke: Option<Stroke>, radius: u8) {
+fn paint_table_chrome(ui: &Ui, table_rect: Rect, viewport: Rect, outline: Stroke, corner_radius: CornerRadius) {
   let mut vis = table_rect.intersect(ui.clip_rect());
   vis.min.x = vis.min.x.max(viewport.min.x);
   vis.max.x = vis.max.x.min(viewport.max.x);
@@ -151,16 +131,14 @@ fn paint_table_chrome(ui: &Ui, table_rect: Rect, viewport: Rect, stroke: Option<
     return;
   }
 
-  let slop = stroke.map(|s| s.width.max(1.0)).unwrap_or(1.0);
+  let slop = outline.width.max(1.0);
   let cut_left = vis.left() > table_rect.left() + slop;
   let cut_right = vis.right() < table_rect.right() - slop;
   let cut_top = vis.top() > table_rect.top() + slop;
   let cut_bottom = vis.bottom() < table_rect.bottom() - slop;
 
   let painter = ui.painter_at(vis.expand(1.0));
-  if let Some(stroke) = stroke {
-    painter.rect_stroke(vis, CornerRadius::same(radius), stroke, StrokeKind::Inside);
-  }
+  painter.rect_stroke(vis, corner_radius, outline, StrokeKind::Inside);
 
   if !(cut_left || cut_right || cut_top || cut_bottom) {
     return;
@@ -198,19 +176,6 @@ fn paint_edge_shadow(painter: &egui::Painter, vis: Rect, side: OverflowSide, dar
     OverflowSide::Bottom => Rect::from_x_y_ranges(vis.x_range(), (vis.bottom() - SIZE)..=vis.bottom()),
   };
   painter.add(egui::epaint::RectShape::filled(strip, 0.0, color).with_blur_width(SIZE));
-}
-
-/// Paint the separators between the cells. [`paint_table_chrome`] paints the outer stroke.
-fn paint_cell_separators(ui: &Ui, rect: Rect, stroke: Stroke, last_col: bool, last_row: bool) {
-  // A column with an exact width clips its cells, so the lines move inside the cell to stay visible.
-  let rect = rect.shrink(stroke.width * 0.5);
-  let painter = ui.painter();
-  if !last_col {
-    painter.line_segment([rect.right_top(), rect.right_bottom()], stroke);
-  }
-  if !last_row {
-    painter.line_segment([rect.left_bottom(), rect.right_bottom()], stroke);
-  }
 }
 
 /// The style of the text in the cells of a table, and the widest image that a cell can show.
@@ -334,6 +299,9 @@ fn render_cell(ui: &mut Ui, tokens: &[Token<'_>], style: &CellStyle, is_header: 
     });
     y += line.size.y;
   }
+  // In a sizing pass, `egui_extras` allocates only the rect that the cell contents used. The cell uses its whole
+  // rect, so a sizing pass measures the size that a normal pass shows.
+  ui.expand_to_include_rect(rect);
   link_clicked
 }
 
@@ -440,20 +408,19 @@ struct Measured {
   row_heights: Vec<f32>,
 }
 
-/// The width of each column, at least 40 points, the height of the header and the height of each row, with
-/// the cell padding `pad`.
-fn measure_table(ui: &Ui, data: &TableData<'_>, style: &CellStyle, pad: [f32; 4]) -> Measured {
+/// The inner width of each column, at least 40 points with the cell margins, the inner height of the header,
+/// and the inner height of each row.
+fn measure_table(ui: &Ui, data: &TableData<'_>, style: &CellStyle) -> Measured {
   let num_cols = data.alignments.len();
-  let mut widths = vec![40.0_f32; num_cols];
-  let hpad = pad[0] + pad[2];
-  let vpad = pad[1] + pad[3];
+  let min_width = (40.0 - ui.visuals().table.cell_margin.sum().x).max(0.0);
+  let mut widths = vec![min_width; num_cols];
 
   let measure = |tokens: &[Token<'_>], is_header: bool| cell_size(&layout_cell(ui, tokens, style, is_header));
 
   let mut header_h = 0.0_f32;
   for (col, cell) in data.headers.iter().enumerate() {
     let size = measure(cell, true);
-    widths[col] = widths[col].max(size.x + hpad);
+    widths[col] = widths[col].max(size.x);
     header_h = header_h.max(size.y);
   }
 
@@ -463,14 +430,14 @@ fn measure_table(ui: &Ui, data: &TableData<'_>, style: &CellStyle, pad: [f32; 4]
     for (col, cell) in row.iter().enumerate() {
       if col < num_cols {
         let size = measure(cell, false);
-        widths[col] = widths[col].max(size.x + hpad);
+        widths[col] = widths[col].max(size.x);
         h = h.max(size.y);
       }
     }
-    row_heights.push(h + vpad);
+    row_heights.push(h);
   }
 
-  Measured { col_widths: widths, header_h: header_h + vpad, row_heights }
+  Measured { col_widths: widths, header_h, row_heights }
 }
 
 #[allow(clippy::too_many_arguments)]

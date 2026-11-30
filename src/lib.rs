@@ -123,7 +123,6 @@ pub use link::{InlineWidgetRow, LinkHandler, LinkStyle};
 pub use parser::{heal, parse};
 pub use style::{
   BlockquoteStyle, CodeBlockStyle, HeadingStyle, HorizontalRuleStyle, InlineCodeStyle, ListStyle, MarkdownStyle,
-  TableStyle,
 };
 pub use types::{Alignment, ImageLink, Markdown, TableData, Token, TokenStyle};
 

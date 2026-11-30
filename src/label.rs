@@ -110,7 +110,7 @@ impl Revision {
 
 /// The inputs other than the tokens that a cached layout or height depends on: the style, the size of
 /// code blocks, the link handler, the font, the color, the egui visuals and the egui sizes that
-/// [`build_layout`] reads, the code theme, and the [`fonts_epoch`]. It costs the same on every frame,
+/// [`build_layout`] and the tables read, the code theme, and the [`fonts_epoch`]. It costs the same on every frame,
 /// whatever the length of the document.
 ///
 /// Each value that [`build_layout`] reads from `ui` must be here. The wrap width and the break flag are
@@ -130,6 +130,10 @@ fn frame_key(
   (style, code_font_size.to_bits(), handler.map(|h| h.id()), font, color).hash(&mut hasher);
   (visuals.dark_mode, visuals.hyperlink_color, visuals.strong_text_color()).hash(&mut hasher);
   (code.text_color, code.stroke, code.corner_radius, code.margin).hash(&mut hasher);
+  // The size of a table follows its cell margins and the widths of its lines.
+  let table = &visuals.table;
+  let line_widths = [table.outer_stroke, table.header_stroke, table.row_stroke, table.column_stroke];
+  (table.cell_margin, line_widths.map(|stroke| stroke.width.to_bits())).hash(&mut hasher);
   // A task list box is as wide as the egui checkbox at the body size.
   (ui.spacing().icon_width.to_bits(), TextStyle::Body.resolve(ui.style()).size.to_bits()).hash(&mut hasher);
   (code_theme_identity(ui, code_theme), fonts_epoch(ui.ctx())).hash(&mut hasher);
@@ -925,7 +929,6 @@ impl<'a> MarkdownLabel<'a> {
             font,
             color,
             &style.inline_code,
-            &style.table,
             self.link_handler,
             self.interactable,
           );

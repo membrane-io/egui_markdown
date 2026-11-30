@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Breaking
 
 - The crates need egui `main` (after egui 0.37.0), for APIs that egui 0.37.0 does not have:
-  `Visuals::code`, `LayoutSection::wrap_indent`, and the `background_margin`,
+  `Visuals::code`, `Visuals::table`, `LayoutSection::wrap_indent`, and the `background_margin`,
   `background_corner_radius` and `background_stroke` fields of `TextFormat`. Patch egui to `main`, as the
   README shows, until the next egui release. Version 0.1.0 needed egui 0.33. ([#13], [#20])
 - The crates need Rust 1.95. Version 0.1.0 needed Rust 1.80. ([#14])
@@ -28,7 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `Token::Link` has a `style: TokenStyle` field, and `Token::Image` has `width`, `height` and `link`
   fields. `link` holds the `ImageLink` around the image, with its `href` and `title`. A pattern that names
   every field must add them or `..`, and a struct literal must add them. ([#14], [#18], [#50])
-- `MarkdownStyle` has the new fields `list`, `table` and `line_height_ratio`, and `HorizontalRuleStyle`
+- `MarkdownStyle` has the new fields `list` and `line_height_ratio`, and `HorizontalRuleStyle`
   has the new field `height`. A struct literal that names every field must add them or
   `..Default::default()`. ([#2], [#3], [#10], [#34])
 - The modules `label`, `layout`, `link`, `paint`, `parser`, `style`, `table`, `theme` and `types` are
@@ -56,8 +56,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ([#34])
 - `ListStyle`: a list marker is right-aligned in a slot, so all items of a level start their text at
   the same x. ([#3])
-- `TableStyle` with `stroke_width`, `corner_radius` and `cell_padding`. A table that does not fit
-  shows a stroke on the cut edge and an inner shadow. ([#10])
+- Tables take their look from `egui::Visuals::table`: the cell margins, the stripes, the fills, the lines,
+  the outline and its corner radius. A table that does not fit shows the outline on the cut edge and an
+  inner shadow. ([#10])
 - `MarkdownLabel::wrap_mode`, `wrap`, `truncate` and `extend`, as on `egui::Label`, and
   `MarkdownLabel::overflow_wrap` with `OverflowWrap`. `.truncate().max_lines(3)` elides after three
   rows. ([#6])
