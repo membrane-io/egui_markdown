@@ -25,8 +25,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `LinkHandler::layout_link` receives the `&Ui`.
 - `LinkHandler::paint_inline_widget` runs once for each link, not once for each row. It receives the
   font of the link and an `InlineWidgetRow` for each row. ([#16])
-- `Token::Link` has a `style: TokenStyle` field, and `Token::Image` has `width` and `height` fields. A
-  pattern that names every field must add them or `..`. ([#14], [#18])
+- `Token::Link` has a `style: TokenStyle` field, and `Token::Image` has `width`, `height` and `link`
+  fields. `link` holds the `ImageLink` around the image, with its `href` and `title`. A pattern that names
+  every field must add them or `..`, and a struct literal must add them. ([#14], [#18], [#50])
 - `MarkdownStyle` has the new fields `list`, `table` and `line_height_ratio`, and `HorizontalRuleStyle`
   has the new field `height`. A struct literal that names every field must add them or
   `..Default::default()`. ([#2], [#3], [#10], [#34])
@@ -114,6 +115,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ([#43])
 - Without the `images` feature, an image link in a table cell shows the title of the image as its tooltip.
   ([#47])
+- A break or an image in the text of a link, as in `[a<br>b](url)`, splits the link into parts. A click
+  reaches `LinkHandler::click` once for each part, with the text of that part, and a link that the
+  `LinkHandler` shows as a block widget or an inline widget shows one widget for each part. ([#50])
 
 ### Fixed
 
@@ -152,6 +156,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Without the `images` feature, an image link in the text showed no tooltip, opened an empty URL, did not
   set `MarkdownLabelOutput::link_clicked`, and used the body font, not the font of the label. ([#47])
 - With `url_in_tooltip`, a link with an empty href showed an empty tooltip. ([#47])
+- A linked image, such as `[![logo](logo.png)](https://site)`, did not open the link. Without the `images`
+  feature, it opened the image and added an empty row. With the feature, a click on the image did nothing, and
+  in a table cell only a thin strip opened the link. Now the image is one link to the href of the link, as on
+  GitHub, and it uses the `LinkHandler`. The text of a link around an image keeps its order around the image,
+  and a link in the alt text of an image gives no link. An `<img>` tag in a link, such as
+  `[<img src="logo.png" width="60">](https://site)`, is a linked image too. ([#50])
+- A hard line break or a `<br>` in the text of a link came before the text of the link, and in a table cell a
+  `<br>` in a link was lost. ([#50])
+- An image in the alt text of an image, such as `![a ![b](u1) c](u2)`, showed as the inner image, and the rest
+  of the alt text showed as text after it. Now it is one image of `u2` with the alt text `a b c`, as in
+  CommonMark. ([#50])
+- A label that is not interactable still opened a link in a table cell, and without the `images` feature an
+  image link, with the hover and the `LinkHandler` of a link. Now these links have no hover and no click, as a
+  link in the text. ([#50])
+- An HTML tag other than `<br>` and `<img>` in a link, as in `[a <span>b</span> c](url)`, showed as text in
+  front of the link. Now it is text of the link, in its place. ([#50])
+- `heal()` closed only the outer `[` of a link or an image in a link. A streamed linked image showed a `[` and
+  the `](` of the link as text until the link was complete. Now each open image gets its `]()`, and so does the
+  innermost open link, so the image is a linked image from the first character of its alt text. A `[` before a
+  link that formed, or in an earlier list item, heading or quote paragraph, stays text and gets no closer.
+  ([#50])
 
 ### Performance
 
@@ -223,3 +248,4 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 [#43]: https://github.com/membrane-io/egui_markdown/pull/43
 [#44]: https://github.com/membrane-io/egui_markdown/pull/44
 [#47]: https://github.com/membrane-io/egui_markdown/pull/47
+[#50]: https://github.com/membrane-io/egui_markdown/pull/50

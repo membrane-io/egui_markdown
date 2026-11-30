@@ -36,8 +36,19 @@ use std::ops::Range;
 ///   key, else in the same tab. A click on a link with an empty href, which [`crate::heal`] gives until the
 ///   URL arrives, does nothing.
 /// - **Table cell**: a link in a table cell has the same hover and click as a link in the text.
-/// - **Image**: without the `images` feature, an image shows as a link with the hover and click of a link,
-///   but the label does not call the `LinkHandler` for it.
+/// - **Image**: without the `images` feature, an image that is not in a link shows as a link to the image,
+///   with the hover and click of a link, but the label does not call the `LinkHandler` for it.
+/// - **Linked image**: an image in a link, such as `[![logo](logo.png)](https://site)`, is a link to the
+///   href of the link, and the label calls the `LinkHandler` with that href. The tooltip uses the title of
+///   the image, else the title of the link. With the `images` feature, the image has the hover, the tooltip
+///   and the click of a link, but no underline, and the handler does not change how it looks. Without the
+///   `images` feature, a linked image in a table cell uses the handler as any link in a cell does: with
+///   [`Self::link_style`], [`Self::layout_link`] and the widgets. In the text, the label shows a plain
+///   [`egui::Ui::link`] that uses only [`Self::hover_text`] and [`Self::click`] of the handler.
+/// - **Split link**: a break or an image in the text of a link, as in `[a<br>b](url)`, splits the link into
+///   parts, and a click reaches [`Self::click`] once for each part, with the text of that part. A link that
+///   the handler shows as a block widget or an inline widget is also shown once for each part, as one widget
+///   for each part.
 /// - **Cache**: the label caches its layout. [`Self::id`] is part of the cache key.
 pub trait LinkHandler {
   /// The color of the link and whether it shows an underline on hover. Return `None` for the default

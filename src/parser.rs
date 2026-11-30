@@ -5,7 +5,7 @@ use std::ops::Range;
 
 use pulldown_cmark::{CowStr, Event, Options, Parser, Tag, TagEnd, TextMergeStream};
 
-use crate::types::{Alignment, Markdown, TableData, Token, TokenStyle};
+use crate::types::{Alignment, ImageLink, Markdown, TableData, Token, TokenStyle};
 
 #[derive(Clone)]
 struct ListInfo {
@@ -28,6 +28,77 @@ fn append_text<'s>(slot: &mut Option<CowStr<'s>>, text: CowStr<'s>) {
     None => text,
     Some(before) => CowStr::Boxed(format!("{before}{text}").into_boxed_str()),
   });
+}
+
+/// A link that the parser is in.
+struct OpenLink<'s> {
+  href: CowStr<'s>,
+  title: Option<CowStr<'s>>,
+  /// The style around the link. Each [`Token::Link`] of the link gets it, also the text after an image in a
+  /// style that starts in the link.
+  style: TokenStyle,
+  /// The text of the link after its start, or after the last image or break in it.
+  text: Option<CowStr<'s>>,
+  /// Whether the link pushed a token: a part of its text, or an image.
+  pushed: bool,
+}
+
+impl<'s> OpenLink<'s> {
+  fn new(href: CowStr<'s>, title: CowStr<'s>, style: TokenStyle) -> Self {
+    Self { href, title: if title.is_empty() { None } else { Some(title) }, style, text: None, pushed: false }
+  }
+
+  /// Push the text of the link after its start, or after the last image or break in it, as a [`Token::Link`].
+  /// Text that is empty gives no token.
+  fn push_text(&mut self, tokens: &mut Vec<Token<'s>>) {
+    if let Some(text) = self.text.take().filter(|text| !text.is_empty()) {
+      tokens.push(Token::Link { text, href: self.href.clone(), title: self.title.clone(), style: self.style.clone() });
+      self.pushed = true;
+    }
+  }
+
+  /// The link of an image in the link. The caller pushes the text of the link before the image first.
+  fn image_link(&mut self) -> Box<ImageLink<'s>> {
+    self.pushed = true;
+    Box::new(ImageLink { href: self.href.clone(), title: self.title.clone() })
+  }
+
+  /// Give each image of `tokens`, the tokens of an `<img>` tag in the link, the link.
+  fn link_images(&mut self, tokens: &mut [Token<'s>]) {
+    for token in tokens {
+      if let Token::Image { link, .. } = token {
+        *link = Some(self.image_link());
+      }
+    }
+  }
+
+  /// Push the last text of the link at its end. A link with no text and no image, such as `[](url)`, gives a
+  /// [`Token::Link`] with empty text.
+  fn end(mut self, tokens: &mut Vec<Token<'s>>) {
+    if self.text.as_ref().is_none_or(|text| text.is_empty()) && !self.pushed {
+      tokens.push(Token::Link { text: CowStr::Borrowed(""), href: self.href, title: self.title, style: self.style });
+    } else {
+      self.push_text(tokens);
+    }
+  }
+}
+
+/// Push the image at the end of an image tag. In `link`, the text of the link before the image gives a
+/// [`Token::Link`] first, and the image holds the link, as in the HTML `<a href="url"><img></a>`.
+fn push_image<'s>(
+  alt: Option<CowStr<'s>>,
+  url: Option<CowStr<'s>>,
+  title: Option<CowStr<'s>>,
+  link: Option<&mut OpenLink<'s>>,
+  tokens: &mut Vec<Token<'s>>,
+) {
+  let Some(url) = url else { return };
+  let link = link.map(|link| {
+    link.push_text(tokens);
+    link.image_link()
+  });
+  let alt = alt.unwrap_or_else(|| CowStr::Boxed("".into()));
+  tokens.push(Token::Image { alt, url, title, width: None, height: None, link });
 }
 
 /// The bytes `range` of `s`, borrowed from the source text when `s` is.
@@ -107,6 +178,7 @@ fn html_tag<'s>(html: &CowStr<'s>, start: usize) -> Option<(Token<'s>, usize)> {
     title: attribute("title").filter(|title| !title.is_empty()),
     width: size("width"),
     height: size("height"),
+    link: None,
   };
   Some((token, end))
 }
@@ -355,7 +427,9 @@ fn ends_with_footnote_ref(s: &str) -> bool {
 /// The input to keep, and the closers to append to it.
 ///
 /// When the input ends inside a link URL, the input to keep ends before the `(`. The closers
-/// then start with `()`, so the link has an empty href until its `)` arrives.
+/// then start with `()`, so the link has an empty href until its `)` arrives. Links and images nest, as
+/// in the linked image `[![logo](logo.png)](https://site)`. Each open image gets its own `]()`, and so does
+/// the innermost open link, because a link cannot hold a link: a `[` before it stays text.
 fn heal_inline(s: &str) -> (&str, String) {
   let mut fence = None;
   let mut in_inline_code = false;
@@ -364,7 +438,10 @@ fn heal_inline(s: &str) -> (&str, String) {
   let mut open_under_bold = false;
   let mut open_under_italic = false;
   let mut open_strike = false;
-  let mut in_link_text = false;
+  // The open `[` of links and `![` of images, innermost last.
+  let mut brackets: Vec<Bracket> = Vec::new();
+  // A link `[` below this index is inactive: a link formed after it, so it can no longer open a link.
+  let mut inactive_below = 0;
   let mut in_link_url = false;
   let mut in_link_title = false;
   let mut link_paren_depth: u32 = 0;
@@ -381,23 +458,30 @@ fn heal_inline(s: &str) -> (&str, String) {
     if was_in_fence || fence.is_some() {
       continue;
     }
-    // A blank line ends the paragraph, and no inline construct continues past it.
-    if trimmed.is_empty() {
+    // A blank line, also in a quote, ends the paragraph, and no inline construct continues past it.
+    if trimmed.trim_start_matches(['>', ' ', '\t']).is_empty() {
       open_star_bold = false;
       open_star_italic = false;
       open_under_bold = false;
       open_under_italic = false;
       open_strike = false;
       in_inline_code = false;
-      in_link_text = false;
+      brackets.clear();
       in_link_url = false;
       in_link_title = false;
       continue;
+    }
+    // A heading is one line, and a list item starts a new paragraph, so no link continues into them.
+    let heading = is_atx_heading(trimmed);
+    if heading || starts_list_item(trimmed) {
+      brackets.clear();
     }
 
     let bytes = line.as_bytes();
     let len = bytes.len();
     let mut i = 0;
+    // The byte after the last backslash escape, so that an escaped `!` does not open an image.
+    let mut escape_end = 0;
 
     while i < len {
       let c = bytes[i];
@@ -405,6 +489,7 @@ fn heal_inline(s: &str) -> (&str, String) {
       // Backslash escape: skip the next character.
       if c == b'\\' && i + 1 < len {
         i += 2;
+        escape_end = i;
         continue;
       }
 
@@ -476,7 +561,7 @@ fn heal_inline(s: &str) -> (&str, String) {
       }
 
       // Links: [text](url), but not footnote refs [^label].
-      if c == b'[' && !in_link_text {
+      if c == b'[' {
         // Detect footnote reference [^ and skip it.
         if i + 1 < len && bytes[i + 1] == b'^' {
           // Skip past the closing ] if present.
@@ -489,26 +574,43 @@ fn heal_inline(s: &str) -> (&str, String) {
           }
           continue;
         }
-        in_link_text = true;
+        let image = i > 0 && bytes[i - 1] == b'!' && escape_end != i;
+        brackets.push(if image { Bracket::Image } else { Bracket::Link });
         i += 1;
         continue;
       }
-      if c == b']' && in_link_text {
-        if i + 1 < len && bytes[i + 1] == b'(' {
-          in_link_text = false;
+      if c == b']' && !brackets.is_empty() {
+        let at = brackets.len() - 1;
+        let bracket = brackets.pop();
+        let active = bracket == Some(Bracket::Image) || at >= inactive_below;
+        if active && i + 1 < len && bytes[i + 1] == b'(' {
+          if bracket == Some(Bracket::Link) {
+            inactive_below = at;
+          }
           in_link_url = true;
           link_paren_depth = 0;
           url_start = line_offset + i + 1;
           i += 2;
           continue;
         }
-        in_link_text = false;
+        // A `]` that does not start a URL closes the open links back to the innermost image. Text such as
+        // `[0, 1) or [2, 3]` then gives no link.
+        if active {
+          while brackets.last() == Some(&Bracket::Link) {
+            brackets.pop();
+          }
+        }
+        inactive_below = inactive_below.min(brackets.len());
         i += 1;
         continue;
       }
 
       i += 1;
     }
+    if heading {
+      brackets.clear();
+    }
+    inactive_below = inactive_below.min(brackets.len());
   }
 
   let mut suffix = String::new();
@@ -522,8 +624,16 @@ fn heal_inline(s: &str) -> (&str, String) {
   if in_inline_code {
     suffix.push('`');
   }
-  if in_link_text {
-    suffix.push_str("]()");
+  let mut closed_link = false;
+  for (at, bracket) in brackets.iter().enumerate().rev() {
+    let close = match bracket {
+      Bracket::Image => true,
+      Bracket::Link => !closed_link && at >= inactive_below,
+    };
+    if close {
+      closed_link |= *bracket == Bracket::Link;
+      suffix.push_str("]()");
+    }
   }
   if open_star_italic {
     suffix.push('*');
@@ -541,6 +651,35 @@ fn heal_inline(s: &str) -> (&str, String) {
     suffix.push_str("~~");
   }
   (kept, suffix)
+}
+
+/// An open `[` of a link, or `![` of an image, in [`heal_inline`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Bracket {
+  Link,
+  Image,
+}
+
+/// Whether the trimmed `line` is an ATX heading, such as `# Title`.
+fn is_atx_heading(line: &str) -> bool {
+  let hashes = line.len() - line.trim_start_matches('#').len();
+  (1..=6).contains(&hashes) && line[hashes..].chars().next().is_none_or(|c| c == ' ' || c == '\t')
+}
+
+/// Whether the trimmed `line` starts a list item: a bullet, or 1 to 9 digits and `.` or `)`, then a space.
+fn starts_list_item(line: &str) -> bool {
+  let rest = match line.strip_prefix(['-', '*', '+']) {
+    Some(rest) => rest,
+    None => {
+      let digits = line.len() - line.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+      if !(1..=9).contains(&digits) {
+        return false;
+      }
+      let Some(rest) = line[digits..].strip_prefix(['.', ')']) else { return false };
+      rest
+    }
+  };
+  rest.starts_with([' ', '\t'])
 }
 
 /// Open the emphasis when it is closed and the run can open it, and close it when it is open and the
@@ -633,13 +772,12 @@ fn parse_into<'s>(s: &'s str, tokens: &mut Vec<Token<'s>>) {
   let parser = TextMergeStream::new(Parser::new_ext(s, options));
 
   let mut current_style = TokenStyle::default();
-  let mut in_link = false;
+  let mut link: Option<OpenLink> = None;
   let mut in_code_block = false;
-  let mut in_image = false;
+  // Images nest in the alt text of an image, so this counts the open images. The outermost image is the
+  // image, and the text of the images in it is its alt text, as CommonMark says.
+  let mut image_depth = 0usize;
   let mut current_code_language: Option<CowStr> = None;
-  let mut link_text = None;
-  let mut link_href = None;
-  let mut link_title: Option<CowStr> = None;
   let mut image_alt = None;
   let mut image_url = None;
   let mut image_title: Option<CowStr> = None;
@@ -725,40 +863,47 @@ fn parse_into<'s>(s: &'s str, tokens: &mut Vec<Token<'s>>) {
           continue;
         }
         Event::Text(text) => {
-          if in_image {
+          if image_depth > 0 {
             append_text(&mut image_alt, text.clone());
-          } else if in_link {
-            append_text(&mut link_text, text.clone());
+          } else if let Some(link) = &mut link {
+            append_text(&mut link.text, text.clone());
           } else {
             current_cell.push(Token::Text { text: text.clone(), style: current_style.clone() });
           }
           continue;
         }
+        // A `<br>` or an `<img>` in a link comes after the text of the link before it, and the image holds the
+        // link.
         Event::InlineHtml(html) => {
-          if let Some((token, _)) = html_tag(html, 0).filter(|_| !in_link && !in_image) {
+          if let Some((mut token, _)) = html_tag(html, 0).filter(|_| image_depth == 0) {
+            if let Some(link) = &mut link {
+              link.push_text(&mut current_cell);
+              link.link_images(std::slice::from_mut(&mut token));
+            }
             current_cell.push(token);
           }
           continue;
         }
         Event::Start(Tag::Image { dest_url, title, .. }) => {
-          in_image = true;
-          image_url = Some(dest_url.clone());
-          image_title = if title.is_empty() { None } else { Some(title.clone()) };
+          if image_depth == 0 {
+            image_url = Some(dest_url.clone());
+            image_title = if title.is_empty() { None } else { Some(title.clone()) };
+          }
+          image_depth += 1;
           continue;
         }
         Event::End(TagEnd::Image) => {
-          in_image = false;
-          let alt = image_alt.take().unwrap_or_else(|| CowStr::Boxed("".into()));
-          if let Some(url) = image_url.take() {
-            current_cell.push(Token::Image { alt, url, title: image_title.take(), width: None, height: None });
+          image_depth = image_depth.saturating_sub(1);
+          if image_depth == 0 {
+            push_image(image_alt.take(), image_url.take(), image_title.take(), link.as_mut(), &mut current_cell);
           }
           continue;
         }
         Event::Code(text) => {
-          if in_image {
+          if image_depth > 0 {
             append_text(&mut image_alt, text.clone());
-          } else if in_link {
-            append_text(&mut link_text, text.clone());
+          } else if let Some(link) = &mut link {
+            append_text(&mut link.text, text.clone());
           } else {
             current_cell.push(Token::Text {
               text: text.clone(),
@@ -792,28 +937,32 @@ fn parse_into<'s>(s: &'s str, tokens: &mut Vec<Token<'s>>) {
           continue;
         }
         Event::SoftBreak => {
-          if in_link {
-            append_text(&mut link_text, CowStr::Borrowed(" "));
+          if let Some(link) = &mut link {
+            append_text(&mut link.text, CowStr::Borrowed(" "));
           } else {
             current_cell.push(Token::Text { text: CowStr::Borrowed(" "), style: current_style.clone() });
           }
           continue;
         }
         Event::HardBreak => {
+          if let Some(link) = &mut link {
+            link.push_text(&mut current_cell);
+          }
           current_cell.push(Token::Newline);
           continue;
         }
+        // CommonMark makes a link in the description of an image part of the alt text.
         Event::Start(Tag::Link { dest_url, title, .. }) => {
-          in_link = true;
-          link_href = Some(dest_url.clone());
-          link_title = if title.is_empty() { None } else { Some(title.clone()) };
+          if image_depth == 0 {
+            link = Some(OpenLink::new(dest_url.clone(), title.clone(), current_style.clone()));
+          }
           continue;
         }
         Event::End(TagEnd::Link) => {
-          in_link = false;
-          let text = link_text.take().unwrap_or_else(|| CowStr::Boxed("".into()));
-          if let Some(url) = link_href.take() {
-            current_cell.push(Token::Link { text, href: url, title: link_title.take(), style: current_style.clone() });
+          if image_depth == 0 {
+            if let Some(link) = link.take() {
+              link.end(&mut current_cell);
+            }
           }
           continue;
         }
@@ -825,10 +974,10 @@ fn parse_into<'s>(s: &'s str, tokens: &mut Vec<Token<'s>>) {
 
     match event {
       Event::Text(text) => {
-        if in_image {
+        if image_depth > 0 {
           append_text(&mut image_alt, text);
-        } else if in_link {
-          append_text(&mut link_text, text);
+        } else if let Some(link) = &mut link {
+          append_text(&mut link.text, text);
         } else if in_code_block {
           tokens.push(Token::CodeBlock { text: trim_end_newlines(text), language: current_code_language.clone() });
         } else {
@@ -840,15 +989,28 @@ fn parse_into<'s>(s: &'s str, tokens: &mut Vec<Token<'s>>) {
         append_text(&mut html_block, html);
       }
 
-      Event::InlineHtml(html) => {
-        push_html(html, &current_style, tokens);
-      }
+      // In a link, a tag other than `<br>` and `<img>` is text of the link. The break of a `<br>` comes after the
+      // text of the link before it, and the image of an `<img>` holds the link.
+      Event::InlineHtml(html) => match &mut link {
+        Some(link) => {
+          let mut html_tokens = Vec::new();
+          push_html(html, &current_style, &mut html_tokens);
+          if let [Token::Text { text, .. }] = html_tokens.as_mut_slice() {
+            append_text(&mut link.text, std::mem::replace(text, CowStr::Borrowed("")));
+          } else {
+            link.push_text(tokens);
+            link.link_images(&mut html_tokens);
+            tokens.append(&mut html_tokens);
+          }
+        }
+        None => push_html(html, &current_style, tokens),
+      },
 
       Event::Code(text) => {
-        if in_image {
+        if image_depth > 0 {
           append_text(&mut image_alt, text);
-        } else if in_link {
-          append_text(&mut link_text, text);
+        } else if let Some(link) = &mut link {
+          append_text(&mut link.text, text);
         } else {
           // Inline code keeps the style around it, so code inside a heading has the size of the heading.
           let code_style = TokenStyle { inline_code: true, ..current_style.clone() };
@@ -857,15 +1019,19 @@ fn parse_into<'s>(s: &'s str, tokens: &mut Vec<Token<'s>>) {
       }
 
       Event::SoftBreak => {
-        if in_image {
+        if image_depth > 0 {
           append_text(&mut image_alt, CowStr::Borrowed(" "));
-        } else if in_link {
-          append_text(&mut link_text, CowStr::Borrowed(" "));
+        } else if let Some(link) = &mut link {
+          append_text(&mut link.text, CowStr::Borrowed(" "));
         } else {
           tokens.push(Token::Text { text: CowStr::Borrowed(" "), style: current_style.clone() });
         }
       }
+      // A hard break in a link comes after the text of the link before it.
       Event::HardBreak => {
+        if let Some(link) = &mut link {
+          link.push_text(tokens);
+        }
         tokens.push(Token::Newline);
       }
 
@@ -976,15 +1142,18 @@ fn parse_into<'s>(s: &'s str, tokens: &mut Vec<Token<'s>>) {
         Tag::Strikethrough => {
           current_style.strikethrough = true;
         }
+        // CommonMark makes a link in the description of an image part of the alt text.
         Tag::Link { dest_url, title, .. } => {
-          in_link = true;
-          link_href = Some(dest_url);
-          link_title = if title.is_empty() { None } else { Some(title) };
+          if image_depth == 0 {
+            link = Some(OpenLink::new(dest_url, title, current_style.clone()));
+          }
         }
         Tag::Image { dest_url, title, .. } => {
-          in_image = true;
-          image_url = Some(dest_url);
-          image_title = if title.is_empty() { None } else { Some(title) };
+          if image_depth == 0 {
+            image_url = Some(dest_url);
+            image_title = if title.is_empty() { None } else { Some(title) };
+          }
+          image_depth += 1;
         }
         Tag::BlockQuote(_) => {
           tokens.push(Token::BlockquoteStart);
@@ -1036,17 +1205,16 @@ fn parse_into<'s>(s: &'s str, tokens: &mut Vec<Token<'s>>) {
           current_style.strikethrough = false;
         }
         TagEnd::Link => {
-          in_link = false;
-          let text = link_text.take().unwrap_or_else(|| CowStr::Boxed("".into()));
-          if let Some(url) = link_href.take() {
-            tokens.push(Token::Link { text, href: url, title: link_title.take(), style: current_style.clone() });
+          if image_depth == 0 {
+            if let Some(link) = link.take() {
+              link.end(tokens);
+            }
           }
         }
         TagEnd::Image => {
-          in_image = false;
-          let alt = image_alt.take().unwrap_or_else(|| CowStr::Boxed("".into()));
-          if let Some(url) = image_url.take() {
-            tokens.push(Token::Image { alt, url, title: image_title.take(), width: None, height: None });
+          image_depth = image_depth.saturating_sub(1);
+          if image_depth == 0 {
+            push_image(image_alt.take(), image_url.take(), image_title.take(), link.as_mut(), tokens);
           }
         }
         TagEnd::HtmlBlock => {
@@ -1284,7 +1452,9 @@ mod tests {
 
     let image = md.tokens.iter().find(|token| matches!(token, Token::Image { .. }));
 
-    let Some(Token::Image { alt, url, title, width, height }) = image else { panic!("no image in {:?}", md.tokens) };
+    let Some(Token::Image { alt, url, title, width, height, .. }) = image else {
+      panic!("no image in {:?}", md.tokens)
+    };
     assert_eq!(
       (alt.as_ref(), url.as_ref(), title.as_deref(), *width, *height),
       ("The logo", "logo.png", Some("Membrane"), Some(120), Some(40))
@@ -1964,6 +2134,51 @@ mod tests {
     assert_eq!(&*healed, "![alt text]()");
   }
 
+  /// A streamed linked image shows as a linked image from the first character of its alt text, and no
+  /// bracket of the link shows as text. The image and the link have an empty URL until their `)` arrives.
+  #[test]
+  fn heal_a_linked_image() {
+    let doc = r#"Intro
+
+[![logo](img.png "T")](https://site "S") tail"#;
+    let start = doc.find("[![l").unwrap() + "[![l".len();
+    for end in start..=doc.len() {
+      let healed = super::heal(&doc[..end]);
+      let md = parse(&healed);
+      let linked = md.tokens.iter().any(|t| matches!(t, Token::Image { link: Some(_), .. }));
+      let bracket = md.tokens.iter().any(|t| matches!(t, Token::Text { text, .. } if text.contains(['[', ']'])));
+      assert!(linked && !bracket, "{:?} heals to {healed:?}: {}", &doc[..end], describe(&md.tokens).join(", "));
+    }
+    assert_eq!(super::heal("[![logo](img.pn"), "[![logo]()]()");
+    assert_eq!(super::heal("[![logo](img.png)"), "[![logo](img.png)]()");
+    assert_eq!(super::heal("[![logo](img.png)](https://si"), "[![logo](img.png)]()");
+  }
+
+  /// A link cannot hold a link, so once a link forms, an open `[` before it is text, and heal closes only the
+  /// innermost open link. A `[` in an earlier list item, heading or quote paragraph does not continue to the
+  /// end. Finished text heals to itself.
+  #[test]
+  fn heal_closes_only_a_bracket_that_can_still_close_a_link() {
+    for (input, healed) in [
+      ("see [1, 2) and [link](https://x.com) then more text", "see [1, 2) and [link](https://x.com) then more text"),
+      ("x in [0, 1) or [2, 3] and more text", "x in [0, 1) or [2, 3] and more text"),
+      ("- range [0, 1)\n- see [docs", "- range [0, 1)\n- see [docs]()"),
+      ("- range [0, 1)\n- see [docs](https://d", "- range [0, 1)\n- see [docs]()"),
+      ("- range [0, 1)\n- more", "- range [0, 1)\n- more"),
+      ("# Title [draft\nSee [the docs", "# Title [draft\nSee [the docs]()"),
+      ("# Title [draft\nSee", "# Title [draft\nSee"),
+      ("> quote [x\n>\n> see [y", "> quote [x\n>\n> see [y]()"),
+      ("[a [b", "[a [b]()"),
+      ("[[wiki", "[[wiki]()"),
+      ("[see ![x](y) and [z", "[see ![x](y) and [z]()"),
+      ("[a [b](u) c](v", "[a [b](u) c](v"),
+      ("![a [b", "![a [b]()]()"),
+      ("\\![a", "\\![a]()"),
+    ] {
+      assert_eq!(super::heal(input), healed, "{input:?}");
+    }
+  }
+
   #[test]
   fn heal_closed_underscores_no_change() {
     let input = "__bold__ and _italic_";
@@ -2059,6 +2274,130 @@ mod tests {
   fn image_alt_keeps_every_styled_run() {
     let md = parse("![an *emph* alt](u)");
     assert!(matches!(md.tokens.first(), Some(Token::Image { alt, .. }) if alt.as_ref() == "an emph alt"));
+  }
+
+  /// A short form of each token, to compare the tokens of a linked image.
+  fn describe(tokens: &[Token]) -> Vec<String> {
+    tokens
+      .iter()
+      .map(|token| match token {
+        Token::Link { text, href, .. } => format!("link {:?} {href}", text.as_ref()),
+        Token::Image { alt, url, link: Some(link), .. } => format!("image {:?} {url} in {}", alt.as_ref(), link.href),
+        Token::Image { alt, url, link: None, .. } => format!("image {:?} {url}", alt.as_ref()),
+        token => format!("{token:?}"),
+      })
+      .collect()
+  }
+
+  /// A linked image is one image that holds the link. The link gives no token of its own, as in the HTML
+  /// `<a href="https://site"><img src="img.png" alt="logo"></a>` that CommonMark gives.
+  #[test]
+  fn a_linked_image_gives_one_image_with_the_link() {
+    let md = parse(r#"[![logo](img.png "T")](https://site "LT")"#);
+
+    let [Token::Image { alt, url, title, link: Some(link), .. }] = md.tokens.as_slice() else {
+      panic!("not one linked image in {:?}", md.tokens)
+    };
+    assert_eq!(
+      (alt.as_ref(), url.as_ref(), title.as_deref(), link.href.as_ref(), link.title.as_deref()),
+      ("logo", "img.png", Some("T"), "https://site", Some("LT"))
+    );
+  }
+
+  /// The text of a link before and after an image gives a link token on each side of the image, in the
+  /// order of the source.
+  #[test]
+  fn the_text_around_an_image_in_a_link_gives_links_in_order() {
+    let md = parse("[see ![logo](img.png) here](https://site)");
+
+    assert_eq!(
+      describe(&md.tokens),
+      [r#"link "see " https://site"#, r#"image "logo" img.png in https://site"#, r#"link " here" https://site"#]
+    );
+  }
+
+  /// Each link token around an image keeps the style around the link, as a link without an image does. A
+  /// style inside the link does not change the style of a part.
+  #[test]
+  fn the_text_around_an_image_in_a_link_keeps_the_style_around_the_link() {
+    for (text, bold) in [("[**bold ![a](u) x**](t)", false), ("**[bold ![a](u) x](t)**", true)] {
+      let md = parse(text);
+      let styles: Vec<_> = md
+        .tokens
+        .iter()
+        .filter_map(|t| match t {
+          Token::Link { text, style, .. } => Some((text.to_string(), style.bold)),
+          _ => None,
+        })
+        .collect();
+      assert_eq!(styles, [("bold ".to_owned(), bold), (" x".to_owned(), bold)], "{text:?}");
+    }
+  }
+
+  /// CommonMark makes the text of a link in an image description part of the alt text.
+  #[test]
+  fn a_link_in_the_alt_text_of_an_image_gives_no_link() {
+    let md = parse("![foo [bar](/url)](/url2)");
+
+    assert_eq!(describe(&md.tokens), [r#"image "foo bar" /url2"#]);
+  }
+
+  #[test]
+  fn a_linked_image_in_a_table_cell_gives_one_image_with_the_link() {
+    let md = parse("| a |\n|---|\n| [![logo](img.png)](https://site) |");
+
+    let Some(Token::Table(table)) = md.tokens.first() else { panic!("no table in {:?}", md.tokens) };
+    assert_eq!(describe(&table.rows[0][0]), [r#"image "logo" img.png in https://site"#]);
+  }
+
+  /// CommonMark makes an image in the description of an image part of the alt text, so the outer image is the
+  /// one image, in the text and in a table cell.
+  #[test]
+  fn an_image_in_the_alt_text_of_an_image_gives_one_image() {
+    for (text, part) in
+      [("![a ![b](u1) c](u2)", r#"image "a b c" u2"#), ("[![a ![b](u1) c](u2)](t)", r#"image "a b c" u2 in t"#)]
+    {
+      assert_eq!(describe(&parse(text).tokens), [part], "{text:?}");
+      let table_text = format!("| h |\n|---|\n| {text} |");
+      let md = parse(&table_text);
+      let Some(Token::Table(table)) = md.tokens.first() else { panic!("no table in {:?}", md.tokens) };
+      assert_eq!(describe(&table.rows[0][0]), [part], "{text:?} in a table cell");
+    }
+  }
+
+  /// An HTML tag other than `<br>` and `<img>` in a link is text of the link, in its place, so it does not split
+  /// the link.
+  #[test]
+  fn an_other_html_tag_in_a_link_is_text_of_the_link() {
+    assert_eq!(describe(&parse("[a <span>b</span> c](t)").tokens), [r#"link "a <span>b</span> c" t"#]);
+  }
+
+  /// An `<img>` tag in a link is a linked image, as a markdown image is, in the text and in a table cell.
+  #[test]
+  fn an_img_tag_in_a_link_gives_an_image_with_the_link() {
+    for (text, parts) in [
+      (r#"[<img src="x.png">](t)"#, &[r#"image "" x.png in t"#][..]),
+      (r#"[a <img src="x.png"> b](t)"#, &[r#"link "a " t"#, r#"image "" x.png in t"#, r#"link " b" t"#]),
+    ] {
+      assert_eq!(describe(&parse(text).tokens), parts, "{text:?}");
+      let table_text = format!("| h |\n|---|\n| {text} |");
+      let md = parse(&table_text);
+      let Some(Token::Table(table)) = md.tokens.first() else { panic!("no table in {:?}", md.tokens) };
+      assert_eq!(describe(&table.rows[0][0]), parts, "{text:?} in a table cell");
+    }
+  }
+
+  /// A hard line break or a `<br>` in the text of a link stays between the parts of the link, in the order
+  /// of the source.
+  #[test]
+  fn a_break_in_a_link_stays_in_the_order_of_the_text() {
+    let parts = [r#"link "a" t"#, "Newline", r#"image "b" u in t"#, r#"link " c" t"#];
+    for text in ["[a  \n![b](u) c](t)", "[a\\\n![b](u) c](t)", "[a<br>![b](u) c](t)"] {
+      assert_eq!(describe(&parse(text).tokens), parts, "{text:?}");
+    }
+    let md = parse("| h |\n|---|\n| [a<br>![b](u) c](t) |");
+    let Some(Token::Table(table)) = md.tokens.first() else { panic!("no table in {:?}", md.tokens) };
+    assert_eq!(describe(&table.rows[0][0]), parts);
   }
 
   #[test]
@@ -2186,12 +2525,32 @@ mod tests {
   }
 
   /// The markdown of each example, of each markdown fixture and of each streaming fixture.
+  /// Linked images in the text, in a table cell and in a reference link, with text and breaks around them.
+  const LINKED_IMAGES: &str = r#"Intro
+
+[see ![logo](img.png "T") here](https://site "S")
+
+Next [![a](u1)![b](u2)](t) and [a  
+![c](u3)<br>d](t2)
+
+| h |
+|---|
+| [x ![c](u3) y](t2) |
+
+[![r](u4)][ref] and [<img src="u6" width="20">](t6)
+
+[ref]: https://r
+
+End [![z ![n](u7) w](u5)](t5).
+"#;
+
   fn stream_documents() -> Vec<String> {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut docs = vec![
       RESUME_EDGES.to_string(),
       format!("{RESUME_EDGES}\n<div>late html</div>\n\nMore."),
       format!("{RESUME_EDGES}\n[ref]: https://example.com\n"),
+      LINKED_IMAGES.to_string(),
     ];
     for entry in std::fs::read_dir(root.join("examples/markdown")).unwrap() {
       docs.push(std::fs::read_to_string(entry.unwrap().path()).unwrap());
