@@ -75,8 +75,12 @@ pub(crate) fn show_table(
       // scroll area cuts.
       ui.visuals_mut().table.outer_stroke = Stroke::NONE;
       let inside_outline = ui.available_rect_before_wrap().shrink(outline.width);
+      // The table starts at the left edge of the label. A centered or right-aligned layout around the label
+      // would make the scope reach the center or the right edge, and the outline and the header fill follow
+      // the scope.
+      let left_aligned = UiBuilder::new().max_rect(inside_outline).layout(Layout::top_down(Align::Min));
       let cells = ui
-        .scope_builder(UiBuilder::new().max_rect(inside_outline), |ui| {
+        .scope_builder(left_aligned, |ui| {
           // `egui_extras` puts the header line below the header, and rounds only the top corners of its fill. A
           // table with no body rows, as a streamed table is before its first row, ends at its header: it gets no
           // line, and its header fill goes behind the cells with all corners rounded.

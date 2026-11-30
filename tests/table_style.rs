@@ -155,3 +155,74 @@ fn a_table_that_fits_keeps_its_fills_inside_the_outline() {
   let outside = paint_outside_outline(&render(TABLE, [400.0, 300.0]));
   assert!(outside.is_empty(), "paint outside the outline: {outside:?}");
 }
+
+/// The rects of the outline and of the fills that a label paints for the markdown with `pixel_style`, in a view
+/// 400 points wide, in a left-aligned or a centered layout.
+fn painted_rects(md: &str, centered: bool) -> (Vec<egui::Rect>, Vec<egui::Rect>) {
+  fn collect(shape: &egui::Shape, outline: &mut Vec<egui::Rect>, fills: &mut Vec<egui::Rect>) {
+    match shape {
+      egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| collect(s, outline, fills)),
+      egui::Shape::Rect(rect) if rect.stroke.color == pixel_style().outer_stroke.color => outline.push(rect.rect),
+      egui::Shape::Rect(rect) if rect.fill == pixel_style().header_fill => fills.push(rect.rect),
+      _ => {}
+    }
+  }
+  let ctx = egui::Context::default();
+  let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0));
+  let (mut outline, mut fills) = (Vec::new(), Vec::new());
+  for _ in 0..2 {
+    let mut output = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+      ui.visuals_mut().table = pixel_style();
+      let show = |ui: &mut egui::Ui| {
+        MarkdownLabel::new(Id::NULL.with("rects"), md).show(ui);
+      };
+      if centered {
+        ui.vertical_centered(show).inner
+      } else {
+        show(ui)
+      }
+    });
+    output.textures_delta.clear();
+    (outline, fills) = (Vec::new(), Vec::new());
+    for clipped in &output.shapes {
+      collect(&clipped.shape, &mut outline, &mut fills);
+    }
+  }
+  (outline, fills)
+}
+
+/// In a centered layout, a table starts at the left edge of the label, and its outline and the fill of a header
+/// with no body rows end at the last column, as they do in a left-aligned layout, and not at the center of the
+/// layout.
+#[test]
+fn a_centered_table_is_as_wide_as_its_columns() {
+  for md in [HEADER_ONLY, TABLE] {
+    let (left_outline, left_fills) = painted_rects(md, false);
+    let (centered_outline, centered_fills) = painted_rects(md, true);
+    assert_eq!(left_outline.len(), 1, "{md:?}: {left_outline:?}");
+    assert_eq!(centered_outline, left_outline, "{md:?}: outline");
+    assert_eq!(centered_fills, left_fills, "{md:?}: fills");
+  }
+}
+
+/// `calculate_size` measures the height that `show` allocates for a table in a centered layout.
+#[test]
+fn calculate_size_matches_show_for_a_centered_table() {
+  for md in [HEADER_ONLY, TABLE] {
+    let ctx = egui::Context::default();
+    let (mut shown, mut measured) = (0.0, 0.0);
+    for _ in 0..2 {
+      let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        ui.visuals_mut().table = pixel_style();
+        ui.vertical_centered(|ui| {
+          measured = MarkdownLabel::new(Id::NULL.with("centered"), md).calculate_size(ui).y;
+          let top = ui.min_rect().bottom();
+          MarkdownLabel::new(Id::NULL.with("centered"), md).show(ui);
+          shown = ui.min_rect().bottom() - top;
+        });
+      });
+      output.textures_delta.clear();
+    }
+    assert!((measured - shown).abs() < 0.5, "{md:?}: calculate_size measured {measured}, show allocated {shown}");
+  }
+}

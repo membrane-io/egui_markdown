@@ -187,6 +187,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A table with no body rows, as a streamed table is before its first row, showed the header line at its bottom
   edge, and the square corners of the header fill and of the line showed outside a rounded outline.
   ([#52])
+- In a centered layout, such as `ui.vertical_centered`, the outline of a table reached the center of the layout,
+  past the last column. ([#52])
 
 ### Performance
 
