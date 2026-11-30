@@ -121,6 +121,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A break or an image in the text of a link, as in `[a<br>b](url)`, splits the link into parts. A click
   reaches `LinkHandler::click` once for each part, with the text of that part, and a link that the
   `LinkHandler` shows as a block widget or an inline widget shows one widget for each part. ([#50])
+- A table takes its cell margins, stripes, fills and lines from `egui::Visuals::table`. With the default egui
+  visuals, a table is striped, as in version 0.1.0, and each cell has a margin of 4 points on the left and
+  right and 2 points at the top and bottom. Version 0.1.0 added 16 points to the width of each column, and
+  gave the header a height of 20 points and each row a height of 18.
 
 ### Fixed
 
@@ -180,6 +184,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   innermost open link, so the image is a linked image from the first character of its alt text. A `[` before a
   link that formed, or in an earlier list item, heading or quote paragraph, stays text and gets no closer.
   ([#50])
+- A table with no body rows, as a streamed table is before its first row, showed the header line at its bottom
+  edge, and the square corners of the header fill and of the line showed outside a rounded outline.
 
 ### Performance
 
