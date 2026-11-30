@@ -167,6 +167,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A label that is not interactable still opened a link in a table cell, and without the `images` feature an
   image link, with the hover and the `LinkHandler` of a link. Now these links have no hover and no click, as a
   link in the text. ([#50])
+- `heal()` closed only the outer `[` of a link or an image in a link. A streamed linked image showed a `[` and
+  the `](` of the link as text until the link was complete. Now each open `[` gets its `]()`, so the image is a
+  linked image from the first character of its alt text. ([#50])
 
 ### Performance
 

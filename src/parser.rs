@@ -427,7 +427,8 @@ fn ends_with_footnote_ref(s: &str) -> bool {
 /// The input to keep, and the closers to append to it.
 ///
 /// When the input ends inside a link URL, the input to keep ends before the `(`. The closers
-/// then start with `()`, so the link has an empty href until its `)` arrives.
+/// then start with `()`, so the link has an empty href until its `)` arrives. Links and images nest, as
+/// in the linked image `[![logo](logo.png)](https://site)`, and each open one gets its own `]()`.
 fn heal_inline(s: &str) -> (&str, String) {
   let mut fence = None;
   let mut in_inline_code = false;
@@ -436,7 +437,8 @@ fn heal_inline(s: &str) -> (&str, String) {
   let mut open_under_bold = false;
   let mut open_under_italic = false;
   let mut open_strike = false;
-  let mut in_link_text = false;
+  // The count of open `[`, as a link or an image in the text of a link holds one more.
+  let mut link_depth: usize = 0;
   let mut in_link_url = false;
   let mut in_link_title = false;
   let mut link_paren_depth: u32 = 0;
@@ -461,7 +463,7 @@ fn heal_inline(s: &str) -> (&str, String) {
       open_under_italic = false;
       open_strike = false;
       in_inline_code = false;
-      in_link_text = false;
+      link_depth = 0;
       in_link_url = false;
       in_link_title = false;
       continue;
@@ -548,7 +550,7 @@ fn heal_inline(s: &str) -> (&str, String) {
       }
 
       // Links: [text](url), but not footnote refs [^label].
-      if c == b'[' && !in_link_text {
+      if c == b'[' {
         // Detect footnote reference [^ and skip it.
         if i + 1 < len && bytes[i + 1] == b'^' {
           // Skip past the closing ] if present.
@@ -561,20 +563,19 @@ fn heal_inline(s: &str) -> (&str, String) {
           }
           continue;
         }
-        in_link_text = true;
+        link_depth += 1;
         i += 1;
         continue;
       }
-      if c == b']' && in_link_text {
+      if c == b']' && link_depth > 0 {
+        link_depth -= 1;
         if i + 1 < len && bytes[i + 1] == b'(' {
-          in_link_text = false;
           in_link_url = true;
           link_paren_depth = 0;
           url_start = line_offset + i + 1;
           i += 2;
           continue;
         }
-        in_link_text = false;
         i += 1;
         continue;
       }
@@ -594,7 +595,7 @@ fn heal_inline(s: &str) -> (&str, String) {
   if in_inline_code {
     suffix.push('`');
   }
-  if in_link_text {
+  for _ in 0..link_depth {
     suffix.push_str("]()");
   }
   if open_star_italic {
@@ -2063,6 +2064,26 @@ mod tests {
     assert_eq!(&*healed, "![alt text]()");
   }
 
+  /// A streamed linked image shows as a linked image from the first character of its alt text, and no
+  /// bracket of the link shows as text. The image and the link have an empty URL until their `)` arrives.
+  #[test]
+  fn heal_a_linked_image() {
+    let doc = r#"Intro
+
+[![logo](img.png "T")](https://site "S") tail"#;
+    let start = doc.find("[![l").unwrap() + "[![l".len();
+    for end in start..=doc.len() {
+      let healed = super::heal(&doc[..end]);
+      let md = parse(&healed);
+      let linked = md.tokens.iter().any(|t| matches!(t, Token::Image { link: Some(_), .. }));
+      let bracket = md.tokens.iter().any(|t| matches!(t, Token::Text { text, .. } if text.contains(['[', ']'])));
+      assert!(linked && !bracket, "{:?} heals to {healed:?}: {}", &doc[..end], describe(&md.tokens).join(", "));
+    }
+    assert_eq!(super::heal("[![logo](img.pn"), "[![logo]()]()");
+    assert_eq!(super::heal("[![logo](img.png)"), "[![logo](img.png)]()");
+    assert_eq!(super::heal("[![logo](img.png)](https://si"), "[![logo](img.png)]()");
+  }
+
   #[test]
   fn heal_closed_underscores_no_change() {
     let input = "__bold__ and _italic_";
@@ -2402,12 +2423,32 @@ mod tests {
   }
 
   /// The markdown of each example, of each markdown fixture and of each streaming fixture.
+  /// Linked images in the text, in a table cell and in a reference link, with text and breaks around them.
+  const LINKED_IMAGES: &str = r#"Intro
+
+[see ![logo](img.png "T") here](https://site "S")
+
+Next [![a](u1)![b](u2)](t) and [a  
+![c](u3)<br>d](t2)
+
+| h |
+|---|
+| [x ![c](u3) y](t2) |
+
+[![r](u4)][ref] and [<img src="u6" width="20">](t6)
+
+[ref]: https://r
+
+End [![z ![n](u7) w](u5)](t5).
+"#;
+
   fn stream_documents() -> Vec<String> {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut docs = vec![
       RESUME_EDGES.to_string(),
       format!("{RESUME_EDGES}\n<div>late html</div>\n\nMore."),
       format!("{RESUME_EDGES}\n[ref]: https://example.com\n"),
+      LINKED_IMAGES.to_string(),
     ];
     for entry in std::fs::read_dir(root.join("examples/markdown")).unwrap() {
       docs.push(std::fs::read_to_string(entry.unwrap().path()).unwrap());
