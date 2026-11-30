@@ -158,6 +158,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in a table cell only a thin strip opened the link. Now the image is one link to the href of the link, as on
   GitHub, and it uses the `LinkHandler`. The text of a link around an image keeps its order around the image,
   and a link in the alt text of an image gives no link. ([#50])
+- A hard line break or a `<br>` in the text of a link came before the text of the link, and in a table cell a
+  `<br>` in a link was lost. ([#50])
 
 ### Performance
 

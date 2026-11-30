@@ -37,29 +37,30 @@ struct OpenLink<'s> {
   /// The style around the link. Each [`Token::Link`] of the link gets it, also the text after an image in a
   /// style that starts in the link.
   style: TokenStyle,
-  /// The text of the link after its start, or after the last image in it.
+  /// The text of the link after its start, or after the last image or break in it.
   text: Option<CowStr<'s>>,
-  /// Whether the link holds an image.
-  has_image: bool,
+  /// Whether the link pushed a token: a part of its text, or an image.
+  pushed: bool,
 }
 
 impl<'s> OpenLink<'s> {
   fn new(href: CowStr<'s>, title: CowStr<'s>, style: TokenStyle) -> Self {
-    Self { href, title: if title.is_empty() { None } else { Some(title) }, style, text: None, has_image: false }
+    Self { href, title: if title.is_empty() { None } else { Some(title) }, style, text: None, pushed: false }
   }
 
-  /// Push the text of the link after its start, or after the last image in it, as a [`Token::Link`]. Text
-  /// that is empty gives no token.
+  /// Push the text of the link after its start, or after the last image or break in it, as a [`Token::Link`].
+  /// Text that is empty gives no token.
   fn push_text(&mut self, tokens: &mut Vec<Token<'s>>) {
     if let Some(text) = self.text.take().filter(|text| !text.is_empty()) {
       tokens.push(Token::Link { text, href: self.href.clone(), title: self.title.clone(), style: self.style.clone() });
+      self.pushed = true;
     }
   }
 
   /// Push the last text of the link at its end. A link with no text and no image, such as `[](url)`, gives a
   /// [`Token::Link`] with empty text.
   fn end(mut self, tokens: &mut Vec<Token<'s>>) {
-    if self.text.as_ref().is_none_or(|text| text.is_empty()) && !self.has_image {
+    if self.text.as_ref().is_none_or(|text| text.is_empty()) && !self.pushed {
       tokens.push(Token::Link { text: CowStr::Borrowed(""), href: self.href, title: self.title, style: self.style });
     } else {
       self.push_text(tokens);
@@ -79,7 +80,7 @@ fn push_image<'s>(
   let Some(url) = url else { return };
   let link = link.map(|link| {
     link.push_text(tokens);
-    link.has_image = true;
+    link.pushed = true;
     Box::new(ImageLink { href: link.href.clone(), title: link.title.clone() })
   });
   let alt = alt.unwrap_or_else(|| CowStr::Boxed("".into()));
@@ -788,8 +789,13 @@ fn parse_into<'s>(s: &'s str, tokens: &mut Vec<Token<'s>>) {
           }
           continue;
         }
+        // A `<br>` in a link comes after the text of the link before it.
         Event::InlineHtml(html) => {
-          if let Some((token, _)) = html_tag(html, 0).filter(|_| link.is_none() && !in_image) {
+          let tag = html_tag(html, 0).filter(|(token, _)| (link.is_none() || token.is_newline()) && !in_image);
+          if let Some((token, _)) = tag {
+            if let Some(link) = &mut link {
+              link.push_text(&mut current_cell);
+            }
             current_cell.push(token);
           }
           continue;
@@ -851,6 +857,9 @@ fn parse_into<'s>(s: &'s str, tokens: &mut Vec<Token<'s>>) {
           continue;
         }
         Event::HardBreak => {
+          if let Some(link) = &mut link {
+            link.push_text(&mut current_cell);
+          }
           current_cell.push(Token::Newline);
           continue;
         }
@@ -892,7 +901,11 @@ fn parse_into<'s>(s: &'s str, tokens: &mut Vec<Token<'s>>) {
         append_text(&mut html_block, html);
       }
 
+      // The tokens of HTML in a link, such as the break of a `<br>`, come after the text of the link before it.
       Event::InlineHtml(html) => {
+        if let Some(link) = &mut link {
+          link.push_text(tokens);
+        }
         push_html(html, &current_style, tokens);
       }
 
@@ -917,7 +930,11 @@ fn parse_into<'s>(s: &'s str, tokens: &mut Vec<Token<'s>>) {
           tokens.push(Token::Text { text: CowStr::Borrowed(" "), style: current_style.clone() });
         }
       }
+      // A hard break in a link comes after the text of the link before it.
       Event::HardBreak => {
+        if let Some(link) = &mut link {
+          link.push_text(tokens);
+        }
         tokens.push(Token::Newline);
       }
 
@@ -2185,6 +2202,19 @@ mod tests {
 
     let Some(Token::Table(table)) = md.tokens.first() else { panic!("no table in {:?}", md.tokens) };
     assert_eq!(describe(&table.rows[0][0]), [r#"image "logo" img.png in https://site"#]);
+  }
+
+  /// A hard line break or a `<br>` in the text of a link stays between the parts of the link, in the order
+  /// of the source.
+  #[test]
+  fn a_break_in_a_link_stays_in_the_order_of_the_text() {
+    let parts = [r#"link "a" t"#, "Newline", r#"image "b" u in t"#, r#"link " c" t"#];
+    for text in ["[a  \n![b](u) c](t)", "[a\\\n![b](u) c](t)", "[a<br>![b](u) c](t)"] {
+      assert_eq!(describe(&parse(text).tokens), parts, "{text:?}");
+    }
+    let md = parse("| h |\n|---|\n| [a<br>![b](u) c](t) |");
+    let Some(Token::Table(table)) = md.tokens.first() else { panic!("no table in {:?}", md.tokens) };
+    assert_eq!(describe(&table.rows[0][0]), parts);
   }
 
   #[test]
