@@ -45,6 +45,10 @@ use std::ops::Range;
 ///   `images` feature, a linked image in a table cell uses the handler as any link in a cell does: with
 ///   [`Self::link_style`], [`Self::layout_link`] and the widgets. In the text, the label shows a plain
 ///   [`egui::Ui::link`] that uses only [`Self::hover_text`] and [`Self::click`] of the handler.
+/// - **Split link**: a break or an image in the text of a link, as in `[a<br>b](url)`, splits the link into
+///   parts, and a click reaches [`Self::click`] once for each part, with the text of that part. A link that
+///   the handler shows as a block widget or an inline widget is also shown once for each part, as one widget
+///   for each part.
 /// - **Cache**: the label caches its layout. [`Self::id`] is part of the cache key.
 pub trait LinkHandler {
   /// The color of the link and whether it shows an underline on hover. Return `None` for the default

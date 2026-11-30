@@ -989,18 +989,22 @@ fn parse_into<'s>(s: &'s str, tokens: &mut Vec<Token<'s>>) {
         append_text(&mut html_block, html);
       }
 
-      // The tokens of HTML in a link, such as the break of a `<br>`, come after the text of the link before it,
-      // and the image of an `<img>` holds the link.
-      Event::InlineHtml(html) => {
-        if let Some(link) = &mut link {
-          link.push_text(tokens);
+      // In a link, a tag other than `<br>` and `<img>` is text of the link. The break of a `<br>` comes after the
+      // text of the link before it, and the image of an `<img>` holds the link.
+      Event::InlineHtml(html) => match &mut link {
+        Some(link) => {
+          let mut html_tokens = Vec::new();
+          push_html(html, &current_style, &mut html_tokens);
+          if let [Token::Text { text, .. }] = html_tokens.as_mut_slice() {
+            append_text(&mut link.text, std::mem::replace(text, CowStr::Borrowed("")));
+          } else {
+            link.push_text(tokens);
+            link.link_images(&mut html_tokens);
+            tokens.append(&mut html_tokens);
+          }
         }
-        let html_start = tokens.len();
-        push_html(html, &current_style, tokens);
-        if let Some(link) = &mut link {
-          link.link_images(&mut tokens[html_start..]);
-        }
-      }
+        None => push_html(html, &current_style, tokens),
+      },
 
       Event::Code(text) => {
         if image_depth > 0 {
@@ -2359,6 +2363,13 @@ mod tests {
       let Some(Token::Table(table)) = md.tokens.first() else { panic!("no table in {:?}", md.tokens) };
       assert_eq!(describe(&table.rows[0][0]), [part], "{text:?} in a table cell");
     }
+  }
+
+  /// An HTML tag other than `<br>` and `<img>` in a link is text of the link, in its place, so it does not split
+  /// the link.
+  #[test]
+  fn an_other_html_tag_in_a_link_is_text_of_the_link() {
+    assert_eq!(describe(&parse("[a <span>b</span> c](t)").tokens), [r#"link "a <span>b</span> c" t"#]);
   }
 
   /// An `<img>` tag in a link is a linked image, as a markdown image is, in the text and in a table cell.

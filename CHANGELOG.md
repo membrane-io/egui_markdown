@@ -115,6 +115,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ([#43])
 - Without the `images` feature, an image link in a table cell shows the title of the image as its tooltip.
   ([#47])
+- A break or an image in the text of a link, as in `[a<br>b](url)`, splits the link into parts. A click
+  reaches `LinkHandler::click` once for each part, with the text of that part, and a link that the
+  `LinkHandler` shows as a block widget or an inline widget shows one widget for each part. ([#50])
 
 ### Fixed
 
@@ -167,6 +170,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A label that is not interactable still opened a link in a table cell, and without the `images` feature an
   image link, with the hover and the `LinkHandler` of a link. Now these links have no hover and no click, as a
   link in the text. ([#50])
+- An HTML tag other than `<br>` and `<img>` in a link, as in `[a <span>b</span> c](url)`, showed as text in
+  front of the link. Now it is text of the link, in its place. ([#50])
 - `heal()` closed only the outer `[` of a link or an image in a link. A streamed linked image showed a `[` and
   the `](` of the link as text until the link was complete. Now each open image gets its `]()`, and so does the
   innermost open link, so the image is a linked image from the first character of its alt text. A `[` before a
