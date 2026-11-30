@@ -707,7 +707,9 @@ fn parse_into<'s>(s: &'s str, tokens: &mut Vec<Token<'s>>) {
   let mut current_style = TokenStyle::default();
   let mut link: Option<OpenLink> = None;
   let mut in_code_block = false;
-  let mut in_image = false;
+  // Images nest in the alt text of an image, so this counts the open images. The outermost image is the
+  // image, and the text of the images in it is its alt text, as CommonMark says.
+  let mut image_depth = 0usize;
   let mut current_code_language: Option<CowStr> = None;
   let mut image_alt = None;
   let mut image_url = None;
@@ -794,7 +796,7 @@ fn parse_into<'s>(s: &'s str, tokens: &mut Vec<Token<'s>>) {
           continue;
         }
         Event::Text(text) => {
-          if in_image {
+          if image_depth > 0 {
             append_text(&mut image_alt, text.clone());
           } else if let Some(link) = &mut link {
             append_text(&mut link.text, text.clone());
@@ -806,7 +808,7 @@ fn parse_into<'s>(s: &'s str, tokens: &mut Vec<Token<'s>>) {
         // A `<br>` or an `<img>` in a link comes after the text of the link before it, and the image holds the
         // link.
         Event::InlineHtml(html) => {
-          if let Some((mut token, _)) = html_tag(html, 0).filter(|_| !in_image) {
+          if let Some((mut token, _)) = html_tag(html, 0).filter(|_| image_depth == 0) {
             if let Some(link) = &mut link {
               link.push_text(&mut current_cell);
               link.link_images(std::slice::from_mut(&mut token));
@@ -816,18 +818,22 @@ fn parse_into<'s>(s: &'s str, tokens: &mut Vec<Token<'s>>) {
           continue;
         }
         Event::Start(Tag::Image { dest_url, title, .. }) => {
-          in_image = true;
-          image_url = Some(dest_url.clone());
-          image_title = if title.is_empty() { None } else { Some(title.clone()) };
+          if image_depth == 0 {
+            image_url = Some(dest_url.clone());
+            image_title = if title.is_empty() { None } else { Some(title.clone()) };
+          }
+          image_depth += 1;
           continue;
         }
         Event::End(TagEnd::Image) => {
-          in_image = false;
-          push_image(image_alt.take(), image_url.take(), image_title.take(), link.as_mut(), &mut current_cell);
+          image_depth = image_depth.saturating_sub(1);
+          if image_depth == 0 {
+            push_image(image_alt.take(), image_url.take(), image_title.take(), link.as_mut(), &mut current_cell);
+          }
           continue;
         }
         Event::Code(text) => {
-          if in_image {
+          if image_depth > 0 {
             append_text(&mut image_alt, text.clone());
           } else if let Some(link) = &mut link {
             append_text(&mut link.text, text.clone());
@@ -880,13 +886,13 @@ fn parse_into<'s>(s: &'s str, tokens: &mut Vec<Token<'s>>) {
         }
         // CommonMark makes a link in the description of an image part of the alt text.
         Event::Start(Tag::Link { dest_url, title, .. }) => {
-          if !in_image {
+          if image_depth == 0 {
             link = Some(OpenLink::new(dest_url.clone(), title.clone(), current_style.clone()));
           }
           continue;
         }
         Event::End(TagEnd::Link) => {
-          if !in_image {
+          if image_depth == 0 {
             if let Some(link) = link.take() {
               link.end(&mut current_cell);
             }
@@ -901,7 +907,7 @@ fn parse_into<'s>(s: &'s str, tokens: &mut Vec<Token<'s>>) {
 
     match event {
       Event::Text(text) => {
-        if in_image {
+        if image_depth > 0 {
           append_text(&mut image_alt, text);
         } else if let Some(link) = &mut link {
           append_text(&mut link.text, text);
@@ -930,7 +936,7 @@ fn parse_into<'s>(s: &'s str, tokens: &mut Vec<Token<'s>>) {
       }
 
       Event::Code(text) => {
-        if in_image {
+        if image_depth > 0 {
           append_text(&mut image_alt, text);
         } else if let Some(link) = &mut link {
           append_text(&mut link.text, text);
@@ -942,7 +948,7 @@ fn parse_into<'s>(s: &'s str, tokens: &mut Vec<Token<'s>>) {
       }
 
       Event::SoftBreak => {
-        if in_image {
+        if image_depth > 0 {
           append_text(&mut image_alt, CowStr::Borrowed(" "));
         } else if let Some(link) = &mut link {
           append_text(&mut link.text, CowStr::Borrowed(" "));
@@ -1067,14 +1073,16 @@ fn parse_into<'s>(s: &'s str, tokens: &mut Vec<Token<'s>>) {
         }
         // CommonMark makes a link in the description of an image part of the alt text.
         Tag::Link { dest_url, title, .. } => {
-          if !in_image {
+          if image_depth == 0 {
             link = Some(OpenLink::new(dest_url, title, current_style.clone()));
           }
         }
         Tag::Image { dest_url, title, .. } => {
-          in_image = true;
-          image_url = Some(dest_url);
-          image_title = if title.is_empty() { None } else { Some(title) };
+          if image_depth == 0 {
+            image_url = Some(dest_url);
+            image_title = if title.is_empty() { None } else { Some(title) };
+          }
+          image_depth += 1;
         }
         Tag::BlockQuote(_) => {
           tokens.push(Token::BlockquoteStart);
@@ -1126,15 +1134,17 @@ fn parse_into<'s>(s: &'s str, tokens: &mut Vec<Token<'s>>) {
           current_style.strikethrough = false;
         }
         TagEnd::Link => {
-          if !in_image {
+          if image_depth == 0 {
             if let Some(link) = link.take() {
               link.end(tokens);
             }
           }
         }
         TagEnd::Image => {
-          in_image = false;
-          push_image(image_alt.take(), image_url.take(), image_title.take(), link.as_mut(), tokens);
+          image_depth = image_depth.saturating_sub(1);
+          if image_depth == 0 {
+            push_image(image_alt.take(), image_url.take(), image_title.take(), link.as_mut(), tokens);
+          }
         }
         TagEnd::HtmlBlock => {
           if let Some(html) = html_block.take() {
@@ -2222,6 +2232,21 @@ mod tests {
 
     let Some(Token::Table(table)) = md.tokens.first() else { panic!("no table in {:?}", md.tokens) };
     assert_eq!(describe(&table.rows[0][0]), [r#"image "logo" img.png in https://site"#]);
+  }
+
+  /// CommonMark makes an image in the description of an image part of the alt text, so the outer image is the
+  /// one image, in the text and in a table cell.
+  #[test]
+  fn an_image_in_the_alt_text_of_an_image_gives_one_image() {
+    for (text, part) in
+      [("![a ![b](u1) c](u2)", r#"image "a b c" u2"#), ("[![a ![b](u1) c](u2)](t)", r#"image "a b c" u2 in t"#)]
+    {
+      assert_eq!(describe(&parse(text).tokens), [part], "{text:?}");
+      let table_text = format!("| h |\n|---|\n| {text} |");
+      let md = parse(&table_text);
+      let Some(Token::Table(table)) = md.tokens.first() else { panic!("no table in {:?}", md.tokens) };
+      assert_eq!(describe(&table.rows[0][0]), [part], "{text:?} in a table cell");
+    }
   }
 
   /// An `<img>` tag in a link is a linked image, as a markdown image is, in the text and in a table cell.

@@ -161,6 +161,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `[<img src="logo.png" width="60">](https://site)`, is a linked image too. ([#50])
 - A hard line break or a `<br>` in the text of a link came before the text of the link, and in a table cell a
   `<br>` in a link was lost. ([#50])
+- An image in the alt text of an image, such as `![a ![b](u1) c](u2)`, showed as the inner image, and the rest
+  of the alt text showed as text after it. Now it is one image of `u2` with the alt text `a b c`, as in
+  CommonMark. ([#50])
 
 ### Performance
 
