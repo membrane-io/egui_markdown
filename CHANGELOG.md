@@ -124,7 +124,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A table takes its cell margins, stripes, fills and lines from `egui::Visuals::table`. With the default egui
   visuals, a table is striped, as in version 0.1.0, and each cell has a margin of 4 points on the left and
   right and 2 points at the top and bottom. Version 0.1.0 added 16 points to the width of each column, and
-  gave the header a height of 20 points and each row a height of 18.
+  gave the header a height of 20 points and each row a height of 18. ([#51])
 
 ### Fixed
 
@@ -186,6 +186,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ([#50])
 - A table with no body rows, as a streamed table is before its first row, showed the header line at its bottom
   edge, and the square corners of the header fill and of the line showed outside a rounded outline.
+  ([#52])
 
 ### Performance
 
@@ -259,3 +260,4 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 [#47]: https://github.com/membrane-io/egui_markdown/pull/47
 [#50]: https://github.com/membrane-io/egui_markdown/pull/50
 [#51]: https://github.com/membrane-io/egui_markdown/pull/51
+[#52]: https://github.com/membrane-io/egui_markdown/pull/52
