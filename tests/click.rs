@@ -508,9 +508,13 @@ fn on_cell_image(rect: Rect) -> Pos2 {
 #[cfg(feature = "images")]
 #[test]
 fn a_click_on_a_linked_image_opens_the_link() {
-  for (text, at) in
-    [(LINKED_LOGO.to_owned(), on_image as fn(Rect) -> Pos2), (table_with_link(LINKED_LOGO), on_cell_image)]
-  {
+  const LINKED_IMG_TAG: &str = r#"[<img src="bytes://logo.png" width="60">](https://site.example)"#;
+  for (text, at) in [
+    (LINKED_LOGO.to_owned(), on_image as fn(Rect) -> Pos2),
+    (table_with_link(LINKED_LOGO), on_cell_image),
+    (LINKED_IMG_TAG.to_owned(), on_image),
+    (table_with_link(LINKED_IMG_TAG), on_cell_image),
+  ] {
     let handler = ClickRecorder::default();
     let result = hover_and_click_in(&image_context(), &text, Some(&handler), false, true, PointerButton::Primary, at);
     assert_eq!(result.cursor, CursorIcon::PointingHand, "{text:?}");
@@ -635,6 +639,7 @@ fn a_linked_image_is_as_tall_as_the_image() {
       format!("Before.\n\n![logo]({url})\n\nAfter."),
       format!("Before.\n\n[![logo]({url})](https://site.example)\n\nAfter."),
     ),
+    (format!("<img src=\"{url}\" alt=\"logo\">"), format!("[<img src=\"{url}\" alt=\"logo\">](https://site.example)")),
   ] {
     assert_eq!(label_height(&ctx, &linked), label_height(&ctx, &image), "{linked:?}");
   }

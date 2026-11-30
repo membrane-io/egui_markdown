@@ -57,6 +57,21 @@ impl<'s> OpenLink<'s> {
     }
   }
 
+  /// The link of an image in the link. The caller pushes the text of the link before the image first.
+  fn image_link(&mut self) -> Box<ImageLink<'s>> {
+    self.pushed = true;
+    Box::new(ImageLink { href: self.href.clone(), title: self.title.clone() })
+  }
+
+  /// Give each image of `tokens`, the tokens of an `<img>` tag in the link, the link.
+  fn link_images(&mut self, tokens: &mut [Token<'s>]) {
+    for token in tokens {
+      if let Token::Image { link, .. } = token {
+        *link = Some(self.image_link());
+      }
+    }
+  }
+
   /// Push the last text of the link at its end. A link with no text and no image, such as `[](url)`, gives a
   /// [`Token::Link`] with empty text.
   fn end(mut self, tokens: &mut Vec<Token<'s>>) {
@@ -80,8 +95,7 @@ fn push_image<'s>(
   let Some(url) = url else { return };
   let link = link.map(|link| {
     link.push_text(tokens);
-    link.pushed = true;
-    Box::new(ImageLink { href: link.href.clone(), title: link.title.clone() })
+    link.image_link()
   });
   let alt = alt.unwrap_or_else(|| CowStr::Boxed("".into()));
   tokens.push(Token::Image { alt, url, title, width: None, height: None, link });
@@ -789,12 +803,13 @@ fn parse_into<'s>(s: &'s str, tokens: &mut Vec<Token<'s>>) {
           }
           continue;
         }
-        // A `<br>` in a link comes after the text of the link before it.
+        // A `<br>` or an `<img>` in a link comes after the text of the link before it, and the image holds the
+        // link.
         Event::InlineHtml(html) => {
-          let tag = html_tag(html, 0).filter(|(token, _)| (link.is_none() || token.is_newline()) && !in_image);
-          if let Some((token, _)) = tag {
+          if let Some((mut token, _)) = html_tag(html, 0).filter(|_| !in_image) {
             if let Some(link) = &mut link {
               link.push_text(&mut current_cell);
+              link.link_images(std::slice::from_mut(&mut token));
             }
             current_cell.push(token);
           }
@@ -901,12 +916,17 @@ fn parse_into<'s>(s: &'s str, tokens: &mut Vec<Token<'s>>) {
         append_text(&mut html_block, html);
       }
 
-      // The tokens of HTML in a link, such as the break of a `<br>`, come after the text of the link before it.
+      // The tokens of HTML in a link, such as the break of a `<br>`, come after the text of the link before it,
+      // and the image of an `<img>` holds the link.
       Event::InlineHtml(html) => {
         if let Some(link) = &mut link {
           link.push_text(tokens);
         }
+        let html_start = tokens.len();
         push_html(html, &current_style, tokens);
+        if let Some(link) = &mut link {
+          link.link_images(&mut tokens[html_start..]);
+        }
       }
 
       Event::Code(text) => {
@@ -2202,6 +2222,21 @@ mod tests {
 
     let Some(Token::Table(table)) = md.tokens.first() else { panic!("no table in {:?}", md.tokens) };
     assert_eq!(describe(&table.rows[0][0]), [r#"image "logo" img.png in https://site"#]);
+  }
+
+  /// An `<img>` tag in a link is a linked image, as a markdown image is, in the text and in a table cell.
+  #[test]
+  fn an_img_tag_in_a_link_gives_an_image_with_the_link() {
+    for (text, parts) in [
+      (r#"[<img src="x.png">](t)"#, &[r#"image "" x.png in t"#][..]),
+      (r#"[a <img src="x.png"> b](t)"#, &[r#"link "a " t"#, r#"image "" x.png in t"#, r#"link " b" t"#]),
+    ] {
+      assert_eq!(describe(&parse(text).tokens), parts, "{text:?}");
+      let table_text = format!("| h |\n|---|\n| {text} |");
+      let md = parse(&table_text);
+      let Some(Token::Table(table)) = md.tokens.first() else { panic!("no table in {:?}", md.tokens) };
+      assert_eq!(describe(&table.rows[0][0]), parts, "{text:?} in a table cell");
+    }
   }
 
   /// A hard line break or a `<br>` in the text of a link stays between the parts of the link, in the order
