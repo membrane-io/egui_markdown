@@ -58,7 +58,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the same x. ([#3])
 - Tables take their look from `egui::Visuals::table`: the cell margins, the stripes, the fills, the lines,
   the outline and its corner radius. A table that does not fit shows the outline on the cut edge and an
-  inner shadow. ([#10])
+  inner shadow. ([#10], [#51])
 - `MarkdownLabel::wrap_mode`, `wrap`, `truncate` and `extend`, as on `egui::Label`, and
   `MarkdownLabel::overflow_wrap` with `OverflowWrap`. `.truncate().max_lines(3)` elides after three
   rows. ([#6])
@@ -250,3 +250,4 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 [#44]: https://github.com/membrane-io/egui_markdown/pull/44
 [#47]: https://github.com/membrane-io/egui_markdown/pull/47
 [#50]: https://github.com/membrane-io/egui_markdown/pull/50
+[#51]: https://github.com/membrane-io/egui_markdown/pull/51
