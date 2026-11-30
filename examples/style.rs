@@ -1,4 +1,4 @@
-//! The editor of `MarkdownStyle` in a side panel, and the buttons of the egui theme.
+//! The editor of `MarkdownStyle` and of the egui table style in a side panel, and the buttons of the egui theme.
 //!
 //! The style lives in the egui context. `global_style` reads it, and `set_style` installs the edited copy
 //! for all labels of the app.
@@ -28,6 +28,13 @@ fn main() -> eframe::Result {
         let mut style = (*egui_markdown::global_style(ui.ctx())).clone();
         style.ui(ui);
         egui_markdown::set_style(ui.ctx(), style);
+
+        // Tables take their look from the egui visuals of the current theme, for every table of the app.
+        egui::CollapsingHeader::new("Tables").default_open(false).show(ui, |ui| {
+          let mut table = ui.visuals().table;
+          table.ui(ui);
+          ui.ctx().global_style_mut(|style| style.visuals.table = table);
+        });
       });
     });
 
