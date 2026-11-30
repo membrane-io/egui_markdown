@@ -13,8 +13,8 @@ use crate::style::{InlineCodeStyle, TableStyle};
 use crate::types::{Alignment, ImageLink, TableData, Token, TokenStyle};
 
 /// Render a markdown table using `egui_extras::TableBuilder`. Return the rect that the table allocated, and
-/// whether a link in a cell received a click. When `interactable` is `false`, an image in a link is a plain
-/// image.
+/// whether a link in a cell received a click. When `interactable` is `false`, a link has no hover and no
+/// click, and an image in a link is a plain image.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn show_table(
   ui: &mut Ui,
@@ -222,7 +222,8 @@ struct CellStyle<'a> {
   has_bold: bool,
   inline_code_style: &'a InlineCodeStyle,
   link_handler: Option<&'a dyn LinkHandler>,
-  /// Whether the label is interactable. An image in a link is a link only when it is.
+  /// Whether the label is interactable. A link has its hover and its click, and an image in a link is a link,
+  /// only when it is.
   interactable: bool,
   max_image_width: f32,
 }
@@ -353,14 +354,32 @@ fn render_text_run(ui: &mut Ui, tokens: &[Token<'_>], style: &CellStyle, is_head
   for token in tokens {
     match token {
       Token::Link { text, href, title, .. } => {
-        link_clicked |=
-          render_link_in_ui(ui, text, href, title.as_deref(), &link_font, &base_format, link_color, style.link_handler);
+        link_clicked |= render_link_in_ui(
+          ui,
+          text,
+          href,
+          title.as_deref(),
+          &link_font,
+          &base_format,
+          link_color,
+          style.link_handler,
+          style.interactable,
+        );
       }
       Token::Image { alt, url, title, link, .. } => {
         let (href, title, handler) =
           crate::image::image_link_target(url, title.as_deref(), link.as_deref(), style.link_handler);
-        link_clicked |=
-          render_link_in_ui(ui, image_link_text(alt, url), href, title, &link_font, &base_format, link_color, handler);
+        link_clicked |= render_link_in_ui(
+          ui,
+          image_link_text(alt, url),
+          href,
+          title,
+          &link_font,
+          &base_format,
+          link_color,
+          handler,
+          style.interactable,
+        );
       }
       Token::Text { text, style: text_style } => {
         let format = token_style_to_format(

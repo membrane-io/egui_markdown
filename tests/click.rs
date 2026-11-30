@@ -461,6 +461,27 @@ fn a_linked_image_link_uses_the_link_handler() {
   }
 }
 
+/// Without the `images` feature, a label that is not interactable does not open a linked image link, as for a
+/// link in the text. A link in a table cell does not open either.
+#[cfg(not(feature = "images"))]
+#[test]
+fn a_click_on_a_linked_image_link_in_a_label_that_is_not_interactable_opens_nothing() {
+  for (text, at) in [
+    (LINKED_IMAGE.to_owned(), on_first_row as fn(Rect) -> Pos2),
+    (table_with_link(LINKED_IMAGE), on_cell_link),
+    (table_with_link("[cell link](https://cell.example)"), on_cell_link),
+  ] {
+    let handler = ClickRecorder::default();
+    let result =
+      hover_and_click_in(&Context::default(), &text, Some(&handler), false, false, PointerButton::Primary, at);
+    assert_ne!(result.cursor, CursorIcon::PointingHand, "{text:?}");
+    assert!(!result.tooltip, "{text:?}");
+    assert!(result.urls.is_empty(), "{text:?}: {:?}", result.urls);
+    assert!(!result.link_clicked, "{text:?}");
+    assert!(handler.hrefs.borrow().is_empty(), "{text:?}: {:?}", handler.hrefs.borrow());
+  }
+}
+
 /// A PNG image of `width` by `height` pixels.
 #[cfg(feature = "images")]
 fn png(width: u32, height: u32) -> Vec<u8> {

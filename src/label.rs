@@ -1030,18 +1030,26 @@ impl<'a> MarkdownLabel<'a> {
           }
           let before_y = ui.available_rect_before_wrap().min.y;
           let text = if alt.is_empty() { url.as_ref() } else { alt.as_ref() };
-          let (href, title, handler) =
-            crate::image::image_link_target(url, title.as_deref(), link.as_deref(), self.link_handler);
-          let mut response = ui.link(egui::RichText::new(text).font(font.clone()));
-          out.add(response.rect);
-          if let Some(tooltip) = crate::layout::link_tooltip(ui, handler, href, title) {
-            response = response.on_hover_text_at_pointer(tooltip);
+          let rich_text = egui::RichText::new(text).font(font.clone());
+          if self.interactable {
+            let (href, title, handler) =
+              crate::image::image_link_target(url, title.as_deref(), link.as_deref(), self.link_handler);
+            let mut response = ui.link(rich_text);
+            out.add(response.rect);
+            if let Some(tooltip) = crate::layout::link_tooltip(ui, handler, href, title) {
+              response = response.on_hover_text_at_pointer(tooltip);
+            }
+            let clicked = crate::link::link_clicked(&response);
+            if clicked {
+              crate::layout::open_link(ui, &response, handler, text, href);
+            }
+            out.link_clicked |= clicked;
+          } else {
+            // A label that is not interactable shows the link in the color of a link, with no hover and no click,
+            // as a link in the text.
+            let label = egui::Label::new(rich_text.color(ui.visuals().hyperlink_color));
+            out.add(ui.add(label.sense(Sense::hover()).selectable(false)).rect);
           }
-          let clicked = crate::link::link_clicked(&response);
-          if clicked {
-            crate::layout::open_link(ui, &response, handler, text, href);
-          }
-          out.link_clicked |= clicked;
           cache_block_height(ui, block_sz_id, revision, i, || hash_block(&tokens[i], style, font), before_y);
           i += 1;
           text_start = i;

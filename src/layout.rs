@@ -239,7 +239,8 @@ pub(crate) fn open_link(ui: &mut Ui, response: &Response, handler: Option<&dyn L
 ///
 /// The link uses the [`LinkHandler`]: a block widget, an inline widget, the sections of `layout_link`,
 /// `link_style`, the hover underline, the tooltip and the click. The tooltip and the click are the same as
-/// for a link in a galley.
+/// for a link in a galley. When `interactable` is `false`, the link has no hover and no click, as a link in
+/// the galley of a label that is not interactable.
 #[allow(clippy::too_many_arguments)]
 pub fn render_link_in_ui(
   ui: &mut Ui,
@@ -250,6 +251,7 @@ pub fn render_link_in_ui(
   base_format: &TextFormat,
   link_color: Color32,
   link_handler: Option<&dyn LinkHandler>,
+  interactable: bool,
 ) -> bool {
   if let Some(handler) = link_handler {
     if handler.is_block_widget(href) && handler.block_widget(ui, text, href).is_some() {
@@ -262,7 +264,7 @@ pub fn render_link_in_ui(
 
   let galley = ui.fonts_mut(|f| f.layout_job(job));
   let size = galley.size();
-  let (rect, mut response) = ui.allocate_exact_size(size, Sense::click());
+  let (rect, mut response) = ui.allocate_exact_size(size, if interactable { Sense::click() } else { Sense::hover() });
   ui.painter().galley(rect.min, galley.clone(), link_color);
 
   let is_inline_widget = info.inline_widget_span.is_some();
@@ -273,7 +275,7 @@ pub fn render_link_in_ui(
     });
   }
 
-  if response.hovered() {
+  if interactable && response.hovered() {
     ui.output_mut(|out| out.cursor_icon = CursorIcon::PointingHand);
     if !is_inline_widget {
       let link_style = link_handler.and_then(|h| h.link_style(href));
@@ -288,7 +290,7 @@ pub fn render_link_in_ui(
     }
   }
 
-  let clicked = crate::link::link_clicked(&response);
+  let clicked = interactable && crate::link::link_clicked(&response);
   if clicked {
     open_link(ui, &response, link_handler, text, href);
   }

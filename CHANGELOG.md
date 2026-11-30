@@ -164,6 +164,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An image in the alt text of an image, such as `![a ![b](u1) c](u2)`, showed as the inner image, and the rest
   of the alt text showed as text after it. Now it is one image of `u2` with the alt text `a b c`, as in
   CommonMark. ([#50])
+- A label that is not interactable still opened a link in a table cell, and without the `images` feature an
+  image link, with the hover and the `LinkHandler` of a link. Now these links have no hover and no click, as a
+  link in the text. ([#50])
 
 ### Performance
 
