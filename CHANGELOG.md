@@ -168,8 +168,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   image link, with the hover and the `LinkHandler` of a link. Now these links have no hover and no click, as a
   link in the text. ([#50])
 - `heal()` closed only the outer `[` of a link or an image in a link. A streamed linked image showed a `[` and
-  the `](` of the link as text until the link was complete. Now each open `[` gets its `]()`, so the image is a
-  linked image from the first character of its alt text. ([#50])
+  the `](` of the link as text until the link was complete. Now each open image gets its `]()`, and so does the
+  innermost open link, so the image is a linked image from the first character of its alt text. A `[` before a
+  link that formed, or in an earlier list item, heading or quote paragraph, stays text and gets no closer.
+  ([#50])
 
 ### Performance
 

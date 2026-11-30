@@ -428,7 +428,8 @@ fn ends_with_footnote_ref(s: &str) -> bool {
 ///
 /// When the input ends inside a link URL, the input to keep ends before the `(`. The closers
 /// then start with `()`, so the link has an empty href until its `)` arrives. Links and images nest, as
-/// in the linked image `[![logo](logo.png)](https://site)`, and each open one gets its own `]()`.
+/// in the linked image `[![logo](logo.png)](https://site)`. Each open image gets its own `]()`, and so does
+/// the innermost open link, because a link cannot hold a link: a `[` before it stays text.
 fn heal_inline(s: &str) -> (&str, String) {
   let mut fence = None;
   let mut in_inline_code = false;
@@ -437,8 +438,10 @@ fn heal_inline(s: &str) -> (&str, String) {
   let mut open_under_bold = false;
   let mut open_under_italic = false;
   let mut open_strike = false;
-  // The count of open `[`, as a link or an image in the text of a link holds one more.
-  let mut link_depth: usize = 0;
+  // The open `[` of links and `![` of images, innermost last.
+  let mut brackets: Vec<Bracket> = Vec::new();
+  // A link `[` below this index is inactive: a link formed after it, so it can no longer open a link.
+  let mut inactive_below = 0;
   let mut in_link_url = false;
   let mut in_link_title = false;
   let mut link_paren_depth: u32 = 0;
@@ -455,23 +458,30 @@ fn heal_inline(s: &str) -> (&str, String) {
     if was_in_fence || fence.is_some() {
       continue;
     }
-    // A blank line ends the paragraph, and no inline construct continues past it.
-    if trimmed.is_empty() {
+    // A blank line, also in a quote, ends the paragraph, and no inline construct continues past it.
+    if trimmed.trim_start_matches(['>', ' ', '\t']).is_empty() {
       open_star_bold = false;
       open_star_italic = false;
       open_under_bold = false;
       open_under_italic = false;
       open_strike = false;
       in_inline_code = false;
-      link_depth = 0;
+      brackets.clear();
       in_link_url = false;
       in_link_title = false;
       continue;
+    }
+    // A heading is one line, and a list item starts a new paragraph, so no link continues into them.
+    let heading = is_atx_heading(trimmed);
+    if heading || starts_list_item(trimmed) {
+      brackets.clear();
     }
 
     let bytes = line.as_bytes();
     let len = bytes.len();
     let mut i = 0;
+    // The byte after the last backslash escape, so that an escaped `!` does not open an image.
+    let mut escape_end = 0;
 
     while i < len {
       let c = bytes[i];
@@ -479,6 +489,7 @@ fn heal_inline(s: &str) -> (&str, String) {
       // Backslash escape: skip the next character.
       if c == b'\\' && i + 1 < len {
         i += 2;
+        escape_end = i;
         continue;
       }
 
@@ -563,25 +574,43 @@ fn heal_inline(s: &str) -> (&str, String) {
           }
           continue;
         }
-        link_depth += 1;
+        let image = i > 0 && bytes[i - 1] == b'!' && escape_end != i;
+        brackets.push(if image { Bracket::Image } else { Bracket::Link });
         i += 1;
         continue;
       }
-      if c == b']' && link_depth > 0 {
-        link_depth -= 1;
-        if i + 1 < len && bytes[i + 1] == b'(' {
+      if c == b']' && !brackets.is_empty() {
+        let at = brackets.len() - 1;
+        let bracket = brackets.pop();
+        let active = bracket == Some(Bracket::Image) || at >= inactive_below;
+        if active && i + 1 < len && bytes[i + 1] == b'(' {
+          if bracket == Some(Bracket::Link) {
+            inactive_below = at;
+          }
           in_link_url = true;
           link_paren_depth = 0;
           url_start = line_offset + i + 1;
           i += 2;
           continue;
         }
+        // A `]` that does not start a URL closes the open links back to the innermost image. Text such as
+        // `[0, 1) or [2, 3]` then gives no link.
+        if active {
+          while brackets.last() == Some(&Bracket::Link) {
+            brackets.pop();
+          }
+        }
+        inactive_below = inactive_below.min(brackets.len());
         i += 1;
         continue;
       }
 
       i += 1;
     }
+    if heading {
+      brackets.clear();
+    }
+    inactive_below = inactive_below.min(brackets.len());
   }
 
   let mut suffix = String::new();
@@ -595,8 +624,16 @@ fn heal_inline(s: &str) -> (&str, String) {
   if in_inline_code {
     suffix.push('`');
   }
-  for _ in 0..link_depth {
-    suffix.push_str("]()");
+  let mut closed_link = false;
+  for (at, bracket) in brackets.iter().enumerate().rev() {
+    let close = match bracket {
+      Bracket::Image => true,
+      Bracket::Link => !closed_link && at >= inactive_below,
+    };
+    if close {
+      closed_link |= *bracket == Bracket::Link;
+      suffix.push_str("]()");
+    }
   }
   if open_star_italic {
     suffix.push('*');
@@ -614,6 +651,35 @@ fn heal_inline(s: &str) -> (&str, String) {
     suffix.push_str("~~");
   }
   (kept, suffix)
+}
+
+/// An open `[` of a link, or `![` of an image, in [`heal_inline`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Bracket {
+  Link,
+  Image,
+}
+
+/// Whether the trimmed `line` is an ATX heading, such as `# Title`.
+fn is_atx_heading(line: &str) -> bool {
+  let hashes = line.len() - line.trim_start_matches('#').len();
+  (1..=6).contains(&hashes) && line[hashes..].chars().next().is_none_or(|c| c == ' ' || c == '\t')
+}
+
+/// Whether the trimmed `line` starts a list item: a bullet, or 1 to 9 digits and `.` or `)`, then a space.
+fn starts_list_item(line: &str) -> bool {
+  let rest = match line.strip_prefix(['-', '*', '+']) {
+    Some(rest) => rest,
+    None => {
+      let digits = line.len() - line.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+      if !(1..=9).contains(&digits) {
+        return false;
+      }
+      let Some(rest) = line[digits..].strip_prefix(['.', ')']) else { return false };
+      rest
+    }
+  };
+  rest.starts_with([' ', '\t'])
 }
 
 /// Open the emphasis when it is closed and the run can open it, and close it when it is open and the
@@ -2082,6 +2148,31 @@ mod tests {
     assert_eq!(super::heal("[![logo](img.pn"), "[![logo]()]()");
     assert_eq!(super::heal("[![logo](img.png)"), "[![logo](img.png)]()");
     assert_eq!(super::heal("[![logo](img.png)](https://si"), "[![logo](img.png)]()");
+  }
+
+  /// A link cannot hold a link, so once a link forms, an open `[` before it is text, and heal closes only the
+  /// innermost open link. A `[` in an earlier list item, heading or quote paragraph does not continue to the
+  /// end. Finished text heals to itself.
+  #[test]
+  fn heal_closes_only_a_bracket_that_can_still_close_a_link() {
+    for (input, healed) in [
+      ("see [1, 2) and [link](https://x.com) then more text", "see [1, 2) and [link](https://x.com) then more text"),
+      ("x in [0, 1) or [2, 3] and more text", "x in [0, 1) or [2, 3] and more text"),
+      ("- range [0, 1)\n- see [docs", "- range [0, 1)\n- see [docs]()"),
+      ("- range [0, 1)\n- see [docs](https://d", "- range [0, 1)\n- see [docs]()"),
+      ("- range [0, 1)\n- more", "- range [0, 1)\n- more"),
+      ("# Title [draft\nSee [the docs", "# Title [draft\nSee [the docs]()"),
+      ("# Title [draft\nSee", "# Title [draft\nSee"),
+      ("> quote [x\n>\n> see [y", "> quote [x\n>\n> see [y]()"),
+      ("[a [b", "[a [b]()"),
+      ("[[wiki", "[[wiki]()"),
+      ("[see ![x](y) and [z", "[see ![x](y) and [z]()"),
+      ("[a [b](u) c](v", "[a [b](u) c](v"),
+      ("![a [b", "![a [b]()]()"),
+      ("\\![a", "\\![a]()"),
+    ] {
+      assert_eq!(super::heal(input), healed, "{input:?}");
+    }
   }
 
   #[test]
