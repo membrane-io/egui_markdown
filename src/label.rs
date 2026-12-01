@@ -549,8 +549,11 @@ impl<'a> MarkdownLabel<'a> {
     Self { code_block_buttons: Some(f), ..self }
   }
 
-  /// Show the [`Self::code_block_buttons`] of a code block only while the pointer is over that code block, so
-  /// that they do not cover the code the rest of the time. Default: `false`.
+  /// Fade in the [`Self::code_block_buttons`] of a code block while the pointer is over that code block, so that
+  /// they do not cover the code the rest of the time. Default: `false`.
+  ///
+  /// As with egui's floating scroll bars, the hidden buttons are still there: a touch, the keyboard and a screen
+  /// reader can reach them.
   pub fn code_block_buttons_on_hover(self, on_hover: bool) -> Self {
     Self { code_block_buttons_on_hover: on_hover, ..self }
   }
@@ -1396,6 +1399,7 @@ impl<'a> MarkdownLabel<'a> {
     if let Some(button_fn) = self.code_block_buttons {
       render_code_block_buttons(
         ui,
+        self.id,
         button_fn,
         self.code_block_buttons_on_hover,
         &code_block_rects,
@@ -1601,22 +1605,36 @@ fn paint_decorations(
 
 fn render_code_block_buttons(
   ui: &mut Ui,
+  id: Id,
   button_fn: &dyn Fn(&mut Ui, &str, &str),
   on_hover: bool,
   code_block_rects: &[Rect],
   code_block_info: &[(String, String)],
   galley_pos: Pos2,
 ) {
-  for (bg_rect, (code_text, lang)) in code_block_rects.iter().zip(code_block_info.iter()) {
+  for (index, (bg_rect, (code_text, lang))) in code_block_rects.iter().zip(code_block_info.iter()).enumerate() {
     let bg_rect = bg_rect.translate(galley_pos.to_vec2());
-    if on_hover && !ui.rect_contains_pointer(bg_rect) {
-      continue;
-    }
 
     let header_rect = Rect::from_min_max(pos2(bg_rect.min.x, bg_rect.min.y), pos2(bg_rect.max.x, bg_rect.min.y + 24.0));
     let mut child_ui =
       ui.new_child(UiBuilder::new().max_rect(header_rect).layout(Layout::right_to_left(Align::Center)));
+    child_ui.multiply_opacity(code_block_buttons_opacity(
+      ui,
+      id.with(("code_block_buttons", index)),
+      bg_rect,
+      on_hover,
+    ));
     button_fn(&mut child_ui, code_text, lang);
+  }
+}
+
+/// The opacity of the buttons of the code block in `rect`: `1.0` without `on_hover`, else animated in while the
+/// pointer is over the code block.
+fn code_block_buttons_opacity(ui: &Ui, id: Id, rect: Rect, on_hover: bool) -> f32 {
+  if on_hover {
+    ui.ctx().animate_bool_responsive(id, ui.rect_contains_pointer(rect))
+  } else {
+    1.0
   }
 }
 
@@ -1758,10 +1776,11 @@ fn render_code_block(
 
   // The buttons are in a right-to-left `Ui` over the top of the frame.
   let border = frame_response.response.rect;
-  if let Some(button_fn) = code_block_buttons.filter(|_| !buttons_on_hover || ui.rect_contains_pointer(border)) {
+  if let Some(button_fn) = code_block_buttons {
     let header_rect = Rect::from_min_max(pos2(border.min.x, border.min.y), pos2(border.max.x, border.min.y + 24.0));
     let mut child_ui =
       ui.new_child(UiBuilder::new().max_rect(header_rect).layout(Layout::right_to_left(Align::Center)));
+    child_ui.multiply_opacity(code_block_buttons_opacity(ui, id.with("buttons"), border, buttons_on_hover));
     child_ui.add_space(4.0);
     button_fn(&mut child_ui, text, lang);
   }
