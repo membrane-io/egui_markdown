@@ -200,3 +200,23 @@ fn a_streamed_fence_shows_its_box_from_the_opening_line() {
     assert!(heights.iter().all(|(_, height)| *height == one_line), "scroll {scroll}: {heights:?}");
   }
 }
+
+/// A code block that goes back to empty, as when the closing fence of a streamed block completes, has the box of a
+/// new empty block. The label lays out the empty block from the cache of the block with text. The box follows the
+/// text when it comes back.
+#[test]
+fn a_code_block_that_goes_back_to_empty_has_the_box_of_a_new_empty_block() {
+  let one_line = "A\n\n```py\nx\n```\n\nB";
+  let empty = "A\n\n```py\n```\n\nB";
+  for scroll in [false, true] {
+    let ctx = Context::default();
+    for md in [one_line, empty, one_line] {
+      let shown = show_in(&ctx, md, |label| label.scroll_code_blocks(scroll));
+      let fresh = show(md, |label| label.scroll_code_blocks(scroll));
+      assert_eq!(shown.backgrounds, fresh.backgrounds, "{md:?}, scroll {scroll}");
+      assert_eq!(shown.label, fresh.label, "{md:?}, scroll {scroll}");
+    }
+    let heights = |md| show(md, |label| label.scroll_code_blocks(scroll)).backgrounds[0].height();
+    assert_eq!(heights(empty), heights(one_line), "scroll {scroll}");
+  }
+}
