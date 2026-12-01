@@ -37,7 +37,9 @@ use std::ops::Range;
 ///   URL arrives, does nothing.
 /// - **Table cell**: a link in a table cell has the same hover and click as a link in the text.
 /// - **Image**: without the `images` feature, an image that is not in a link shows as a link to the image,
-///   with the hover and click of a link, but the label does not call the `LinkHandler` for it.
+///   with the hover and click of a link, but the label does not call the `LinkHandler` for it. With the
+///   feature, an image that [`Self::load_image`] blocks shows as the same link, and the label calls
+///   [`Self::hover_text`] and [`Self::click`] with the URL of the image.
 /// - **Linked image**: an image in a link, such as `[![logo](logo.png)](https://site)`, is a link to the
 ///   href of the link, and the label calls the `LinkHandler` with that href. The tooltip uses the title of
 ///   the image, else the title of the link. With the `images` feature, the image has the hover, the tooltip
@@ -49,7 +51,8 @@ use std::ops::Range;
 ///   parts, and a click reaches [`Self::click`] once for each part, with the text of that part. A link that
 ///   the handler shows as a block widget or an inline widget is also shown once for each part, as one widget
 ///   for each part.
-/// - **Cache**: the label caches its layout. [`Self::id`] is part of the cache key.
+/// - **Cache**: the label caches its layout. [`Self::id`] is part of the cache key. A handler that changes how
+///   it lays out a link, or which images it loads, changes its id.
 pub trait LinkHandler {
   /// The color of the link and whether it shows an underline on hover. Return `None` for the default
   /// style.
@@ -124,8 +127,53 @@ pub trait LinkHandler {
     None
   }
 
+  /// Return `true`, the default, to load the image at `url`, and `false` to show a link to it instead.
+  ///
+  /// With the `images` feature, the label asks before it loads an image: an image in the text, in a table cell
+  /// and in a link, and the `src` of an `<img>` tag. [`crate::MarkdownLabel::calculate_size`] asks too, since
+  /// it measures the image. `url` is the URL of the image, not the href of a link around it. Without the
+  /// `images` feature, the label loads no image and does not call this method.
+  ///
+  /// A blocked image shows as it does without the `images` feature: as a link with the alt text, or with
+  /// the URL when the alt text is empty. An image that is not in a link links to `url`, and a click calls
+  /// [`Self::click`] with that URL, so the user can still open the image, or the app can load the images
+  /// of the text. In a table cell, the link uses the handler as any link in a cell does. A blocked image in
+  /// a link links to the href of the link, as any link does.
+  ///
+  /// The label caches the layout of the text with the answers of this method. For one [`Self::id`], the
+  /// answer for a URL must not change. A handler whose answers change, for example after the user asks to
+  /// load the images of a message, returns a new [`Self::id`].
+  ///
+  /// A loaded image can tell a third party that the user saw the text, or fetch a large file. An app that
+  /// shows untrusted text, such as the reply of an agent, can block remote images until the user asks for
+  /// them, and still load the images that it includes with [`egui::Context::include_bytes`]:
+  ///
+  /// ```
+  /// use egui_markdown::LinkHandler;
+  ///
+  /// struct AgentReply {
+  ///   /// Whether the user asked to load the images of the reply.
+  ///   load_remote: bool,
+  /// }
+  ///
+  /// impl LinkHandler for AgentReply {
+  ///   fn load_image(&self, url: &str) -> bool {
+  ///     self.load_remote || url.starts_with("bytes://")
+  ///   }
+  ///
+  ///   // The answers of `load_image` change with `load_remote`, so the id changes with it.
+  ///   fn id(&self) -> u64 {
+  ///     u64::from(self.load_remote)
+  ///   }
+  /// }
+  /// ```
+  fn load_image(&self, _url: &str) -> bool {
+    true
+  }
+
   /// A number that the label adds to the keys of its layout caches. Return a new number when the handler
-  /// lays out the same link in a different way, so that the label lays out the text again.
+  /// lays out the same link in a different way, or gives a new answer in [`Self::load_image`], so that the
+  /// label lays out the text again.
   fn id(&self) -> u64 {
     0
   }

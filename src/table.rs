@@ -238,8 +238,9 @@ struct CellLine<'a, 's> {
   size: Vec2,
 }
 
-/// The rows of a cell. A [`Token::Newline`], such as from a `<br>` tag, starts a row. Without the `images`
-/// feature, an image is a link in the text.
+/// The rows of a cell. A [`Token::Newline`], such as from a `<br>` tag, starts a row. An image that the label
+/// does not load, without the `images` feature or after [`LinkHandler::load_image`] blocks it, is a link in the
+/// text.
 fn layout_cell<'a, 's>(ui: &Ui, tokens: &'a [Token<'s>], style: &CellStyle, is_header: bool) -> Vec<CellLine<'a, 's>> {
   let lines: Vec<&[Token<'s>]> = tokens.split(Token::is_newline).collect();
   let single_line = lines.len() == 1;
@@ -257,7 +258,7 @@ fn layout_cell<'a, 's>(ui: &Ui, tokens: &'a [Token<'s>], style: &CellStyle, is_h
       let mut text_start = 0;
       for (i, token) in line.iter().enumerate() {
         let Token::Image { alt, url, title, width, height, link } = token else { continue };
-        if !cfg!(feature = "images") {
+        if !crate::image::loads_image(style.link_handler, url) {
           continue;
         }
         if text_start < i {
@@ -386,8 +387,8 @@ fn render_text_run(ui: &mut Ui, tokens: &[Token<'_>], style: &CellStyle, is_head
   link_clicked
 }
 
-/// The text of the link that stands for an image without the `images` feature: the alt text, or the URL
-/// when the image has no alt text.
+/// The text of the link that stands for an image that the label does not load: the alt text, or the URL when
+/// the image has no alt text.
 fn image_link_text<'a>(alt: &'a str, url: &'a str) -> &'a str {
   if alt.is_empty() {
     url

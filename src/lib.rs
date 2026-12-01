@@ -96,13 +96,20 @@
 //! - Size: [`MarkdownLabel::hug_content`], [`MarkdownLabel::calculate_size`] and
 //!   [`MarkdownLabel::layout_in_ui`].
 //!
+//! # Images
+//!
+//! With the `images` feature, a label loads the image of each `![alt](url)` and of each `<img>` tag. Loading
+//! an image can tell a third party that the user saw the text, or fetch a large file. An app that shows
+//! untrusted text, such as the reply of an agent, chooses the URLs to load with
+//! [`LinkHandler::load_image`]. A blocked image shows as a link to the image, as it does without the feature.
+//!
 //! # Feature flags
 //!
 //! - `syntax_highlighting` (default) - Syntax-highlighted code blocks via `syntect`.
 //! - `extra_syntaxes` - The syntaxes of `bat` through `two-face`, with TypeScript, TSX and JSX.
 //! - `images` - Render images through the `egui_extras` image loaders. Call
 //!   `egui_extras::install_image_loaders(ctx)` once at startup. The feature also turns on the HTTP
-//!   loader, so an image URL can be remote.
+//!   loader, so an image URL can be remote. [`LinkHandler::load_image`] chooses the URLs to load.
 //! - `svg` - SVG image support.
 
 mod image;
