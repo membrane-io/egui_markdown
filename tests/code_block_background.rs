@@ -31,8 +31,12 @@ fn collect(shape: &Shape, fill: Color32, shown: &mut Shown) {
 }
 
 /// Run two frames of the label that `label` makes from a new label, in [`MAX_RECT`].
-fn show(md: &str, label: impl Fn(MarkdownLabel<'_>) -> MarkdownLabel<'_>) -> Shown {
-  let ctx = Context::default();
+fn show<'a>(md: &'a str, label: impl Fn(MarkdownLabel<'a>) -> MarkdownLabel<'a>) -> Shown {
+  show_in(&Context::default(), md, label)
+}
+
+/// Run two frames of the label that `label` makes from a new label, in [`MAX_RECT`] of `ctx`.
+fn show_in<'a>(ctx: &Context, md: &'a str, label: impl Fn(MarkdownLabel<'a>) -> MarkdownLabel<'a>) -> Shown {
   let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(300.0, 400.0));
   let mut result = None;
   for _ in 0..2 {
@@ -127,4 +131,72 @@ fn a_label_that_extends_has_the_right_padding_of_a_wide_code_block() {
   let (galley_pos, row) = row_with(&shown, "x x");
   let padding = MarkdownStyle::default().code_block.padding;
   assert_eq!(bg.max.x - (galley_pos.x + row.max.x), padding[2], "background {bg:?}, row {row:?}");
+}
+
+/// An empty code block and the same block with one line, in each place a code block can be.
+const EMPTY_AND_ONE_LINE: [(&str, &str); 7] = [
+  ("```\n```", "```\nx\n```"),
+  ("```rust\n```", "```rust\nx\n```"),
+  ("```\n\n```", "```\nx\n```"),
+  ("Text before.\n\n```\n```\n\nText after.", "Text before.\n\n```\nx\n```\n\nText after."),
+  ("```\n```\n\n```\n```", "```\nx\n```\n\n```\nx\n```"),
+  ("> A quote.\n>\n> ```\n> ```", "> A quote.\n>\n> ```\n> x\n> ```"),
+  ("- An item.\n\n  ```\n  ```\n- Next.", "- An item.\n\n  ```\n  x\n  ```\n- Next."),
+];
+
+/// An empty code block shows as the box of a code block with one empty line, as GitHub shows it.
+#[test]
+fn an_empty_code_block_is_the_box_of_a_one_line_block() {
+  for (empty, one_line) in EMPTY_AND_ONE_LINE {
+    for scroll in [false, true] {
+      let (empty_label, empty_rects) = backgrounds(empty, scroll, false);
+      let (one_line_label, one_line_rects) = backgrounds(one_line, scroll, false);
+      let heights = |rects: &[Rect]| rects.iter().map(|r| r.height()).collect::<Vec<_>>();
+      assert_eq!(heights(&empty_rects), heights(&one_line_rects), "{empty:?}, scroll {scroll}");
+      assert_eq!(
+        empty_rects.iter().map(|r| r.min.y).collect::<Vec<_>>(),
+        one_line_rects.iter().map(|r| r.min.y).collect::<Vec<_>>(),
+        "{empty:?}, scroll {scroll}"
+      );
+      assert_eq!(empty_label, one_line_label, "{empty:?}, scroll {scroll}");
+    }
+  }
+}
+
+/// The buttons of an empty code block get its empty text, so a copy button copies nothing.
+#[test]
+fn the_buttons_of_an_empty_code_block_get_its_empty_text() {
+  for scroll in [false, true] {
+    let calls = std::cell::RefCell::new(Vec::new());
+    let buttons =
+      |_: &mut egui::Ui, code: &str, lang: &str| calls.borrow_mut().push((code.to_owned(), lang.to_owned()));
+    show("```py\n```", |label| label.scroll_code_blocks(scroll).code_block_buttons(&buttons));
+    assert_eq!(calls.into_inner().last(), Some(&(String::new(), "py".to_owned())), "scroll {scroll}");
+  }
+}
+
+/// A streamed fence shows its box from the prefix that opens it, and the box keeps its height while the first
+/// line arrives.
+#[test]
+fn a_streamed_fence_shows_its_box_from_the_opening_line() {
+  let reply = "Intro\n\n```py\nprint(1)\n```\n";
+  for scroll in [false, true] {
+    let ctx = Context::default();
+    let opened = reply.find("```").unwrap() + 3;
+    let ends = reply.char_indices().map(|(at, _)| at).skip(1).chain([reply.len()]);
+    let mut heights = Vec::new();
+    for end in ends {
+      let shown = show_in(&ctx, &reply[..end], |label| label.heal(true).scroll_code_blocks(scroll));
+      if end >= opened {
+        let [bg] = shown.backgrounds[..] else {
+          panic!("{:?}: {:?}, scroll {scroll}", &reply[..end], shown.backgrounds)
+        };
+        heights.push((&reply[..end], bg.height()));
+      }
+    }
+    // Heal shows a closing fence that is still a run of one or two backticks as a line of code.
+    heights.retain(|(prefix, _)| !prefix.ends_with("\n`") && !prefix.ends_with("\n``"));
+    let one_line = heights.last().unwrap().1;
+    assert!(heights.iter().all(|(_, height)| *height == one_line), "scroll {scroll}: {heights:?}");
+  }
 }
