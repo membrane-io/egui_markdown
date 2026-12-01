@@ -15,6 +15,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   opens the image. `ImageLoad::Text` shows the alt text as plain text, with no link to the image, which suits
   untrusted text. `ImageLoad` is non-exhaustive, so that a later version can add an answer. ([#57])
 
+### Fixed
+
+- An empty fenced code block showed nothing, and a fenced block with only blank lines showed a thin strip. A
+  streamed fence showed nothing until its first code character. Now an empty code block is an empty box with the
+  height of a block with one line, as on GitHub, from the moment its fence opens.
+
 ## [0.2.0] - 2026-12-01
 
 ### Breaking
