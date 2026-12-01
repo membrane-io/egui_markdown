@@ -38,15 +38,23 @@ use std::ops::Range;
 /// - **Table cell**: a link in a table cell has the same hover and click as a link in the text.
 /// - **Image**: without the `images` feature, an image that is not in a link shows as a link to the image,
 ///   with the hover and click of a link, but the label does not call the `LinkHandler` for it. With the
-///   feature, an image that [`Self::load_image`] blocks shows as the same link, and the label calls
-///   [`Self::hover_text`] and [`Self::click`] with the URL of the image.
+///   feature, the label calls [`Self::load_image`] with the URL of each image, and the answer decides which
+///   other methods see that URL. [`ImageLoad::Load`] shows the image, and no other method sees the URL.
+///   [`ImageLoad::Link`] shows the same link as without the feature, with the handler: in the text, the
+///   label calls [`Self::hover_text`] and [`Self::click`] with the URL; in a table cell, the link is a link
+///   in the cell, so the label also calls [`Self::link_style`], [`Self::is_block_widget`],
+///   [`Self::inline_widget_size`] and [`Self::layout_link`] with the URL, each frame and even when the label
+///   is not interactable, and the widget methods when those ask for a widget. [`ImageLoad::Text`] shows the
+///   alt text as plain text, in the text and in a table cell, and no other method sees the URL.
 /// - **Linked image**: an image in a link, such as `[![logo](logo.png)](https://site)`, is a link to the
 ///   href of the link, and the label calls the `LinkHandler` with that href. The tooltip uses the title of
 ///   the image, else the title of the link. With the `images` feature, the image has the hover, the tooltip
 ///   and the click of a link, but no underline, and the handler does not change how it looks. Without the
 ///   `images` feature, a linked image in a table cell uses the handler as any link in a cell does: with
 ///   [`Self::link_style`], [`Self::layout_link`] and the widgets. In the text, the label shows a plain
-///   [`egui::Ui::link`] that uses only [`Self::hover_text`] and [`Self::click`] of the handler.
+///   [`egui::Ui::link`] that uses only [`Self::hover_text`] and [`Self::click`] of the handler. A linked image
+///   that [`Self::load_image`] does not load, with [`ImageLoad::Link`] or [`ImageLoad::Text`], shows as it
+///   does without the feature.
 /// - **Split link**: a break or an image in the text of a link, as in `[a<br>b](url)`, splits the link into
 ///   parts, and a click reaches [`Self::click`] once for each part, with the text of that part. A link that
 ///   the handler shows as a block widget or an inline widget is also shown once for each part, as one widget
@@ -127,29 +135,40 @@ pub trait LinkHandler {
     None
   }
 
-  /// Return `true`, the default, to load the image at `url`, and `false` to show a link to it instead.
+  /// Whether the label loads the image at `url`, or what it shows instead. The default is
+  /// [`ImageLoad::Load`].
   ///
   /// With the `images` feature, the label asks before it loads an image: an image in the text, in a table cell
   /// and in a link, and the `src` of an `<img>` tag. [`crate::MarkdownLabel::calculate_size`] asks too, since
-  /// it measures the image. `url` is the URL of the image, not the href of a link around it. Without the
-  /// `images` feature, the label loads no image and does not call this method.
+  /// it measures the image. `url` is the URL of the image, not the href of a link around it. It can be empty
+  /// while a reply streams: [`crate::heal`] gives `![alt](https://ex` an empty URL until the URL is complete.
+  /// Without the `images` feature, the label loads no image and does not call this method.
   ///
-  /// A blocked image shows as it does without the `images` feature: as a link with the alt text, or with
-  /// the URL when the alt text is empty. An image that is not in a link links to `url`, and a click calls
-  /// [`Self::click`] with that URL, so the user can still open the image, or the app can load the images
-  /// of the text. In a table cell, the link uses the handler as any link in a cell does. A blocked image in
-  /// a link links to the href of the link, as any link does.
+  /// An image that the label does not load shows its alt text, or its URL when the alt text is empty:
   ///
-  /// The label caches the layout of the text with the answers of this method. For one [`Self::id`], the
-  /// answer for a URL must not change. A handler whose answers change, for example after the user asks to
+  /// - [`ImageLoad::Link`] shows it as a link to `url`, as without the `images` feature. A click calls
+  ///   [`Self::click`] with `url`, and when that returns `false`, the label opens `url`, so the user can still
+  ///   open the image. In untrusted text the alt text can be anything, such as "Click to verify", and the
+  ///   click visits a URL that the author of the text chose.
+  /// - [`ImageLoad::Text`] shows it as plain text, with no hover, no click and no link, and no other method of
+  ///   the handler sees `url`. It suits untrusted text, such as the reply of an agent.
+  ///
+  /// The trait docs list the methods that see `url` for each answer. An image in a link, such as
+  /// `[![alt](url)](https://site)`, that the label does not load is part of the link around it, for both
+  /// answers: it shows as a link to the href of that link, with the handler, as any link does. That href is
+  /// a link of the text, which the label shows as a link anyway, and not the URL of the image.
+  ///
+  /// The label asks each frame, and a few times each frame for an image in a table cell, so the method must
+  /// be cheap. The label caches the layout of the text with the answers of this method. For one [`Self::id`],
+  /// the answer for a URL must not change. A handler whose answers change, for example after the user asks to
   /// load the images of a message, returns a new [`Self::id`].
   ///
   /// A loaded image can tell a third party that the user saw the text, or fetch a large file. An app that
-  /// shows untrusted text, such as the reply of an agent, can block remote images until the user asks for
-  /// them, and still load the images that it includes with [`egui::Context::include_bytes`]:
+  /// shows untrusted text, such as the reply of an agent, can show remote images as text until the user asks
+  /// for them, and still load the images that it includes with [`egui::Context::include_bytes`]:
   ///
   /// ```
-  /// use egui_markdown::LinkHandler;
+  /// use egui_markdown::{ImageLoad, LinkHandler};
   ///
   /// struct AgentReply {
   ///   /// Whether the user asked to load the images of the reply.
@@ -157,18 +176,28 @@ pub trait LinkHandler {
   /// }
   ///
   /// impl LinkHandler for AgentReply {
-  ///   fn load_image(&self, url: &str) -> bool {
-  ///     self.load_remote || url.starts_with("bytes://")
+  ///   fn load_image(&self, url: &str) -> ImageLoad {
+  ///     if self.load_remote || url.starts_with("bytes://") {
+  ///       ImageLoad::Load
+  ///     } else {
+  ///       ImageLoad::Text
+  ///     }
   ///   }
   ///
-  ///   // The answers of `load_image` change with `load_remote`, so the id changes with it.
+  ///   // The answers of `load_image` change with `load_remote`, so the id changes with it. With
+  ///   // `load_remote`, the handler loads each image, as the default handler with the id 0 does. Without it,
+  ///   // the id differs from 0, so that the label does not reuse a layout with the images loaded.
   ///   fn id(&self) -> u64 {
-  ///     u64::from(self.load_remote)
+  ///     if self.load_remote {
+  ///       0
+  ///     } else {
+  ///       1
+  ///     }
   ///   }
   /// }
   /// ```
-  fn load_image(&self, _url: &str) -> bool {
-    true
+  fn load_image(&self, _url: &str) -> ImageLoad {
+    ImageLoad::Load
   }
 
   /// A number that the label adds to the keys of its layout caches. Return a new number when the handler
@@ -197,6 +226,23 @@ pub struct LinkStyle {
   pub color: Option<Color32>,
   /// Whether to draw an underline under the link text while the pointer is on the link.
   pub underline: bool,
+}
+
+/// What a label does with an image, from [`LinkHandler::load_image`].
+///
+/// An image that the label does not load shows its alt text, or its URL when the alt text is empty. An image
+/// in a link that the label does not load is part of the link, for [`Self::Link`] and [`Self::Text`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ImageLoad {
+  /// Load the image and show it.
+  #[default]
+  Load,
+  /// Do not load the image. Show a link to the image, as without the `images` feature. A click calls
+  /// [`LinkHandler::click`], and opens the URL of the image when that returns `false`.
+  Link,
+  /// Do not load the image. Show plain text, with no link and no click. No other method of the
+  /// [`LinkHandler`] sees the URL of the image.
+  Text,
 }
 
 /// Whether `response` received a click that opens a link: a primary click, or a middle click.

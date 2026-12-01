@@ -21,7 +21,7 @@ use crate::layout::{
 };
 #[cfg(feature = "syntax_highlighting")]
 use crate::layout::{scrolling_code_galley, StreamingCodeCache};
-use crate::link::{InlineWidgetRow, LinkHandler};
+use crate::link::{ImageLoad, InlineWidgetRow, LinkHandler};
 use crate::paint;
 use crate::parser;
 use crate::style::MarkdownStyle;
@@ -1008,7 +1008,8 @@ impl<'a> MarkdownLabel<'a> {
             continue;
           }
           let before_y = ui.available_rect_before_wrap().min.y;
-          if crate::image::loads_image(self.link_handler, url) {
+          let load = crate::image::image_load(self.link_handler, url);
+          if load == ImageLoad::Load {
             let image = if width.is_some() || height.is_some() {
               let size = crate::image::image_size(ui, url, *width, *height, ui.available_width());
               crate::image::sized_image(url, alt, size)
@@ -1026,8 +1027,12 @@ impl<'a> MarkdownLabel<'a> {
             );
             out.add(response.rect);
             out.link_clicked |= clicked;
+          } else if load == ImageLoad::Text && link.is_none() {
+            // The handler shows the image as text: no link, and no other method of the handler sees the URL.
+            self.image_text(ui, out, font, color, alt, url);
           } else {
-            // Without the `images` feature, or when the link handler blocks the image, the image is a link.
+            // Without the `images` feature, or when the link handler does not load the image, the image is a link.
+            // An image in a link is part of the link, also for `ImageLoad::Text`.
             self.image_link(ui, out, font, alt, url, title.as_deref(), link.as_deref());
           }
           cache_block_height(ui, block_sz_id, revision, i, || hash_block(&tokens[i], style, font), before_y);
@@ -1157,6 +1162,14 @@ impl<'a> MarkdownLabel<'a> {
       let label = egui::Label::new(rich_text.color(ui.visuals().hyperlink_color));
       out.add(ui.add(label.sense(Sense::hover()).selectable(false)).rect);
     }
+  }
+
+  /// Show an image that the label does not load, for [`ImageLoad::Text`], as plain text: its alt text, or its URL
+  /// when the alt text is empty. The text has no hover and no click, and does not reach the link handler.
+  fn image_text(&self, ui: &mut Ui, out: &mut Rendered, font: &FontId, color: Color32, alt: &str, url: &str) {
+    let text = if alt.is_empty() { url } else { alt };
+    let label = egui::Label::new(egui::RichText::new(text).font(font.clone()).color(color));
+    out.add(ui.add(label.sense(Sense::hover()).selectable(false)).rect);
   }
 
   /// Render the tokens `start..end`, which hold no block, as one galley.

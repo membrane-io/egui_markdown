@@ -1,16 +1,26 @@
 use egui::{Ui, Vec2};
 
-use crate::link::LinkHandler;
+use crate::link::{ImageLoad, LinkHandler};
 use crate::types::ImageLink;
 
 /// The side of the square that an image takes while it loads, the same as in [`egui::Image`].
 const LOADING_SIDE: f32 = 24.0;
 
-/// Whether the label loads the image at `url`: with the `images` feature, unless `handler` blocks it in
-/// [`LinkHandler::load_image`]. Else the label shows a link to the image and creates no [`egui::Image`] for it, so
-/// that no loader sees the URL. Each caller asks before [`image_size`], [`sized_image`] or [`unsized_image`].
-pub(crate) fn loads_image(handler: Option<&dyn LinkHandler>, url: &str) -> bool {
-  cfg!(feature = "images") && handler.is_none_or(|handler| handler.load_image(url))
+/// What the label does with the image at `url`: the answer of [`LinkHandler::load_image`] with the `images`
+/// feature, else [`ImageLoad::Link`]. The label creates an [`egui::Image`] only for [`ImageLoad::Load`], so that
+/// no loader sees the URL of another image. Each caller asks before [`image_size`], [`sized_image`] or
+/// [`unsized_image`].
+pub(crate) fn image_load(handler: Option<&dyn LinkHandler>, url: &str) -> ImageLoad {
+  if !cfg!(feature = "images") {
+    return ImageLoad::Link;
+  }
+  handler.map_or(ImageLoad::Load, |handler| handler.load_image(url))
+}
+
+/// Whether the label shows the image at `url` as plain text: [`ImageLoad::Text`] for an image that is not in a
+/// link. An image in a link that the label does not load is part of the link, and shows as a link to its href.
+pub(crate) fn shows_as_text(handler: Option<&dyn LinkHandler>, url: &str, link: Option<&ImageLink<'_>>) -> bool {
+  link.is_none() && image_load(handler, url) == ImageLoad::Text
 }
 
 /// The size of the image at `url` in a space that is `max_width` wide.
@@ -79,8 +89,8 @@ pub(crate) fn add_image(
 /// An image in a link links to the href of the link, and uses `handler`, because the link is a markdown link.
 /// The title is the title of the image, else the title of the link. An image that is not in a link links to
 /// its `url`, with its `title`. Without the `images` feature, that link has no link handler. With the feature,
-/// the label shows the link only for an image that [`LinkHandler::load_image`] blocked, and the link uses
-/// `handler`, so that the handler sees a click on the image.
+/// the label shows the link only for an image for which [`LinkHandler::load_image`] returned
+/// [`ImageLoad::Link`], and the link uses `handler`, so that the handler sees a click on the image.
 pub(crate) fn image_link_target<'a>(
   url: &'a str,
   title: Option<&'a str>,

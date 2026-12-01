@@ -101,7 +101,9 @@
 //! With the `images` feature, a label loads the image of each `![alt](url)` and of each `<img>` tag. Loading
 //! an image can tell a third party that the user saw the text, or fetch a large file. An app that shows
 //! untrusted text, such as the reply of an agent, chooses the URLs to load with
-//! [`LinkHandler::load_image`]. A blocked image shows as a link to the image, as it does without the feature.
+//! [`LinkHandler::load_image`]. An image that the label does not load shows its alt text: as a link to the
+//! image with [`ImageLoad::Link`], as it does without the feature, or as plain text with [`ImageLoad::Text`].
+//! A click on the link opens the image, so untrusted text should use [`ImageLoad::Text`].
 //!
 //! # Feature flags
 //!
@@ -126,7 +128,7 @@ mod types;
 
 pub use egui_markdown_style::{global_style, set_style};
 pub use label::{MarkdownLabel, MarkdownLabelOutput, OverflowWrap};
-pub use link::{InlineWidgetRow, LinkHandler, LinkStyle};
+pub use link::{ImageLoad, InlineWidgetRow, LinkHandler, LinkStyle};
 pub use parser::{heal, parse};
 pub use style::{
   BlockquoteStyle, CodeBlockStyle, HeadingStyle, HorizontalRuleStyle, InlineCodeStyle, ListStyle, MarkdownStyle,
