@@ -1062,8 +1062,9 @@ checksum = "d8b14ccef22fc6f5a8f4d7d768562a182c04ce9a3b3157b91390b52ddfdf1a76"
 
 [[package]]
 name = "ecolor"
-version = "0.37.0"
-source = "git+https://github.com/emilk/egui.git?branch=main#38bc769c89171854f6516dc9a17ddf677289a210"
+version = "0.38.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aa37fe156f296ffe69bb2a132b513cbe06075b3f8f8157179c06f9ea7b274c05"
 dependencies = [
  "bytemuck",
  "emath",
@@ -1072,8 +1073,9 @@ dependencies = [
 
 [[package]]
 name = "eframe"
-version = "0.37.0"
-source = "git+https://github.com/emilk/egui.git?branch=main#38bc769c89171854f6516dc9a17ddf677289a210"
+version = "0.38.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3b97e2e4b2c3b6322927d71869d13046eccaf0e7c8dd6f41da503a4d5aca5278"
 dependencies = [
  "ahash",
  "bytemuck",
@@ -1109,8 +1111,9 @@ dependencies = [
 
 [[package]]
 name = "egui"
-version = "0.37.0"
-source = "git+https://github.com/emilk/egui.git?branch=main#38bc769c89171854f6516dc9a17ddf677289a210"
+version = "0.38.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e31ec8afef9124ff0d878187fc02023e61af8823e328bbefd4a4c2b112ca438b"
 dependencies = [
  "accesskit",
  "ahash",
@@ -1129,8 +1132,9 @@ dependencies = [
 
 [[package]]
 name = "egui-wgpu"
-version = "0.37.0"
-source = "git+https://github.com/emilk/egui.git?branch=main#38bc769c89171854f6516dc9a17ddf677289a210"
+version = "0.38.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aa5855839e41b3c9728fe509daa35e0c4f765216d60f93eef9c5b48290eaf63e"
 dependencies = [
  "ahash",
  "bytemuck",
@@ -1148,8 +1152,9 @@ dependencies = [
 
 [[package]]
 name = "egui-winit"
-version = "0.37.0"
-source = "git+https://github.com/emilk/egui.git?branch=main#38bc769c89171854f6516dc9a17ddf677289a210"
+version = "0.38.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "716ad746afba4b2d6ce5983692f33289f0b2d262fcf9a6ba08f10a420c0aa8bf"
 dependencies = [
  "accesskit_winit",
  "arboard",
@@ -1172,8 +1177,9 @@ dependencies = [
 
 [[package]]
 name = "egui_extras"
-version = "0.37.0"
-source = "git+https://github.com/emilk/egui.git?branch=main#38bc769c89171854f6516dc9a17ddf677289a210"
+version = "0.38.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "415c7371df0c92b5ec5212afc03cf24fafc9bf1ff018cd8f6313ebef1cc6259d"
 dependencies = [
  "ahash",
  "egui",
@@ -1189,8 +1195,9 @@ dependencies = [
 
 [[package]]
 name = "egui_glow"
-version = "0.37.0"
-source = "git+https://github.com/emilk/egui.git?branch=main#38bc769c89171854f6516dc9a17ddf677289a210"
+version = "0.38.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b9a5431dcfd4e6df7a1fe48c2f00ecb7b82c330eb13ce38f0acc1f00bf53b696"
 dependencies = [
  "bytemuck",
  "egui",
@@ -1202,8 +1209,9 @@ dependencies = [
 
 [[package]]
 name = "egui_kittest"
-version = "0.37.0"
-source = "git+https://github.com/emilk/egui.git?branch=main#38bc769c89171854f6516dc9a17ddf677289a210"
+version = "0.38.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e17972e71994772bd2be825ab57b6578b3d8d133878d703034fb0e7fc3b4f354"
 dependencies = [
  "dify",
  "eframe",
@@ -1248,8 +1256,9 @@ dependencies = [
 
 [[package]]
 name = "egui_system_font_provider"
-version = "0.37.0"
-source = "git+https://github.com/emilk/egui.git?branch=main#38bc769c89171854f6516dc9a17ddf677289a210"
+version = "0.38.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7d0e435ac741aba189ed957a7b8bea58fec696bc06ff719d15e3d37833c987cd"
 dependencies = [
  "epaint",
  "fontique",
@@ -1282,8 +1291,9 @@ checksum = "9e5e8f6c15a24b9a3ee5efec809ccd006d3b30e8b3bb63c39af737c7f87daa1d"
 
 [[package]]
 name = "emath"
-version = "0.37.0"
-source = "git+https://github.com/emilk/egui.git?branch=main#38bc769c89171854f6516dc9a17ddf677289a210"
+version = "0.38.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "38818ee44b05cd130535c99758d0c991286c052ffaccf4104d2a096698c7c906"
 dependencies = [
  "bytemuck",
  "serde",
@@ -1372,8 +1382,9 @@ dependencies = [
 
 [[package]]
 name = "epaint"
-version = "0.37.0"
-source = "git+https://github.com/emilk/egui.git?branch=main#38bc769c89171854f6516dc9a17ddf677289a210"
+version = "0.38.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "21e2d10b3623c6d8f717d1aade61137eda2a4c40d99d4ddb06395712d3a560ac"
 dependencies = [
  "ahash",
  "bytemuck",
@@ -1398,8 +1409,9 @@ dependencies = [
 
 [[package]]
 name = "epaint_default_fonts"
-version = "0.37.0"
-source = "git+https://github.com/emilk/egui.git?branch=main#38bc769c89171854f6516dc9a17ddf677289a210"
+version = "0.38.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d0ae6efb3ef44405ea764cb736c6886414b9b9dc4cc0ffb6fb0fb68dbc42da64"
 
 [[package]]
 name = "equivalent"
