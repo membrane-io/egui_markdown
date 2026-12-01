@@ -19,7 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - An empty fenced code block showed nothing, and a fenced block with only blank lines showed a thin strip. A
   streamed fence showed nothing until its first code character. Now an empty code block is an empty box with the
-  height of a block with one line, as on GitHub, from the moment its fence opens.
+  height of a block with one line, as on GitHub, from the moment its fence opens. ([#56])
 
 ## [0.2.0] - 2026-12-01
 
@@ -282,4 +282,5 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 [#51]: https://github.com/membrane-io/egui_markdown/pull/51
 [#52]: https://github.com/membrane-io/egui_markdown/pull/52
 [#53]: https://github.com/membrane-io/egui_markdown/pull/53
+[#56]: https://github.com/membrane-io/egui_markdown/pull/56
 [#57]: https://github.com/membrane-io/egui_markdown/pull/57
