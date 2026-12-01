@@ -9,9 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `LinkHandler::load_image`, which decides which image URLs a label loads, for example to block remote
-  images in the reply of an agent. A blocked image shows as a link to the image, as without the `images`
-  feature, and a click on it calls `LinkHandler::click` with its URL.
+- `LinkHandler::load_image` and `ImageLoad`, which decide which image URLs a label loads, for example to
+  block remote images in the reply of an agent. `ImageLoad::Load`, the default, loads the image.
+  `ImageLoad::Link` shows a link to the image instead, as without the `images` feature, and a click on it
+  opens the image. `ImageLoad::Text` shows the alt text as plain text, with no link to the image, which suits
+  untrusted text.
 
 ## [0.2.0] - 2026-12-01
 
