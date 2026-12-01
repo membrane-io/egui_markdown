@@ -45,6 +45,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `MarkdownLabel::code_block_buttons_on_hover`, which shows the buttons of a code block only while the
+  pointer is over the code block, so that they do not cover the code the rest of the time.
 - An image has its alt text. A screen reader reads it, and an image that fails to load shows it next to the
   warning sign.
 - Without the `syntax_highlighting` feature, code blocks use the built-in highlighter of `egui_extras`

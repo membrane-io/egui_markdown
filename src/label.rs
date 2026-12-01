@@ -437,6 +437,7 @@ pub struct MarkdownLabel<'a> {
   link_handler: Option<&'a dyn LinkHandler>,
   #[allow(clippy::type_complexity)]
   code_block_buttons: Option<&'a dyn Fn(&mut Ui, &str, &str)>,
+  code_block_buttons_on_hover: bool,
   scroll_code_blocks: bool,
   shrink_code_blocks: bool,
   hug_content: bool,
@@ -463,6 +464,7 @@ impl<'a> MarkdownLabel<'a> {
       interactable: true,
       link_handler: None,
       code_block_buttons: None,
+      code_block_buttons_on_hover: false,
       scroll_code_blocks: false,
       shrink_code_blocks: false,
       hug_content: false,
@@ -545,6 +547,12 @@ impl<'a> MarkdownLabel<'a> {
   /// right-to-left `ui` over the top 24 points of the code block.
   pub fn code_block_buttons(self, f: &'a dyn Fn(&mut Ui, &str, &str)) -> Self {
     Self { code_block_buttons: Some(f), ..self }
+  }
+
+  /// Show the [`Self::code_block_buttons`] of a code block only while the pointer is over that code block, so
+  /// that they do not cover the code the rest of the time. Default: `false`.
+  pub fn code_block_buttons_on_hover(self, on_hover: bool) -> Self {
+    Self { code_block_buttons_on_hover: on_hover, ..self }
   }
 
   /// Show each code block as a separate widget that scrolls horizontally. Default: `false`.
@@ -963,6 +971,7 @@ impl<'a> MarkdownLabel<'a> {
               text,
               language.as_deref(),
               self.code_block_buttons,
+              self.code_block_buttons_on_hover,
               self.shrink_code_blocks,
               self.code_block_min_width,
               self.selectable && self.interactable,
@@ -1385,7 +1394,14 @@ impl<'a> MarkdownLabel<'a> {
     paint::paint_task_boxes(ui, &task_boxes, &galley, galley_pos);
 
     if let Some(button_fn) = self.code_block_buttons {
-      render_code_block_buttons(ui, button_fn, &code_block_rects, code_block_info, galley_pos);
+      render_code_block_buttons(
+        ui,
+        button_fn,
+        self.code_block_buttons_on_hover,
+        &code_block_rects,
+        code_block_info,
+        galley_pos,
+      );
     }
 
     if let Some(handler) = self.link_handler {
@@ -1586,12 +1602,16 @@ fn paint_decorations(
 fn render_code_block_buttons(
   ui: &mut Ui,
   button_fn: &dyn Fn(&mut Ui, &str, &str),
+  on_hover: bool,
   code_block_rects: &[Rect],
   code_block_info: &[(String, String)],
   galley_pos: Pos2,
 ) {
   for (bg_rect, (code_text, lang)) in code_block_rects.iter().zip(code_block_info.iter()) {
     let bg_rect = bg_rect.translate(galley_pos.to_vec2());
+    if on_hover && !ui.rect_contains_pointer(bg_rect) {
+      continue;
+    }
 
     let header_rect = Rect::from_min_max(pos2(bg_rect.min.x, bg_rect.min.y), pos2(bg_rect.max.x, bg_rect.min.y + 24.0));
     let mut child_ui =
@@ -1653,6 +1673,7 @@ fn render_code_block(
   text: &pulldown_cmark::CowStr<'_>,
   language: Option<&str>,
   code_block_buttons: Option<&dyn Fn(&mut Ui, &str, &str)>,
+  buttons_on_hover: bool,
   shrink_to_content: bool,
   min_width: Option<f32>,
   selectable: bool,
@@ -1736,8 +1757,8 @@ fn render_code_block(
   });
 
   // The buttons are in a right-to-left `Ui` over the top of the frame.
-  if let Some(button_fn) = code_block_buttons {
-    let border = frame_response.response.rect;
+  let border = frame_response.response.rect;
+  if let Some(button_fn) = code_block_buttons.filter(|_| !buttons_on_hover || ui.rect_contains_pointer(border)) {
     let header_rect = Rect::from_min_max(pos2(border.min.x, border.min.y), pos2(border.max.x, border.min.y + 24.0));
     let mut child_ui =
       ui.new_child(UiBuilder::new().max_rect(header_rect).layout(Layout::right_to_left(Align::Center)));
