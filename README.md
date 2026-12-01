@@ -56,19 +56,7 @@ The [crate docs](https://docs.rs/egui_markdown) describe each option.
 
 ## egui version
 
-egui_markdown uses egui `main`, which needs Rust 1.95 or later. Patch egui in your workspace:
-
-```toml
-[patch.crates-io]
-egui = { git = "https://github.com/emilk/egui.git", branch = "main" }
-epaint = { git = "https://github.com/emilk/egui.git", branch = "main" }
-egui_extras = { git = "https://github.com/emilk/egui.git", branch = "main" }
-emath = { git = "https://github.com/emilk/egui.git", branch = "main" }
-ecolor = { git = "https://github.com/emilk/egui.git", branch = "main" }
-```
-
-Patch `emath` and `ecolor` too, or the build has two incompatible copies of their types. Add
-`eframe` when you use it.
+egui_markdown needs egui 0.38 and Rust 1.95 or later.
 
 ## Examples
 

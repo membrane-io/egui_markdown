@@ -9,10 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Breaking
 
-- The crates need egui `main` (after egui 0.37.0), for APIs that egui 0.37.0 does not have:
-  `Visuals::code`, `Visuals::table`, `LayoutSection::wrap_indent`, and the `background_margin`,
-  `background_corner_radius` and `background_stroke` fields of `TextFormat`. Patch egui to `main`, as the
-  README shows, until the next egui release. Version 0.1.0 needed egui 0.33. ([#13], [#20])
+- The crates need egui 0.38, for `Visuals::code`, `Visuals::table`, `LayoutSection::wrap_indent`, and the
+  `background_margin`, `background_corner_radius` and `background_stroke` fields of `TextFormat`. Version 0.1.0
+  needed egui 0.33. ([#13], [#20])
 - The crates need Rust 1.95. Version 0.1.0 needed Rust 1.80. ([#14])
 - `MarkdownLabel::show` returns a `MarkdownLabelOutput`. Its `response` covers the whole label, and
   `link_clicked` is true for a click on a link. A caller that used `show` as the last expression of a
