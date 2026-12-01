@@ -37,6 +37,8 @@ fn main() {
 ```
 ";
 
+const EMPTY_CODE_BLOCK: &str = "Text above an empty code block.\n\n```rust\n```\n\nText below.\n";
+
 const TABLE: &str = "\
 | Element | Count | Notes |
 |:--------|------:|:-----:|
@@ -64,6 +66,7 @@ fn elements() {
     ("inline", INLINE),
     ("lists", LISTS),
     ("code_block", CODE_BLOCK),
+    ("empty_code_block", EMPTY_CODE_BLOCK),
     ("table", TABLE),
     ("blockquote", BLOCKQUOTE),
     ("rule", RULE),
