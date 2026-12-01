@@ -774,6 +774,9 @@ fn parse_into<'s>(s: &'s str, tokens: &mut Vec<Token<'s>>) {
   let mut current_style = TokenStyle::default();
   let mut link: Option<OpenLink> = None;
   let mut in_code_block = false;
+  // Whether the code block that the parser is in gave text. pulldown-cmark gives no text for a fence with no
+  // lines, so the end of such a block gives its empty token.
+  let mut code_block_has_text = false;
   // Images nest in the alt text of an image, so this counts the open images. The outermost image is the
   // image, and the text of the images in it is its alt text, as CommonMark says.
   let mut image_depth = 0usize;
@@ -979,6 +982,7 @@ fn parse_into<'s>(s: &'s str, tokens: &mut Vec<Token<'s>>) {
         } else if let Some(link) = &mut link {
           append_text(&mut link.text, text);
         } else if in_code_block {
+          code_block_has_text = true;
           tokens.push(Token::CodeBlock { text: trim_end_newlines(text), language: current_code_language.clone() });
         } else {
           tokens.push(Token::Text { text, style: current_style.clone() });
@@ -1090,6 +1094,7 @@ fn parse_into<'s>(s: &'s str, tokens: &mut Vec<Token<'s>>) {
             pulldown_cmark::CodeBlockKind::Indented => None,
           };
           in_code_block = true;
+          code_block_has_text = false;
         }
         Tag::List(start) => {
           let is_ordered = start.is_some();
@@ -1182,6 +1187,9 @@ fn parse_into<'s>(s: &'s str, tokens: &mut Vec<Token<'s>>) {
 
       Event::End(tag) => match tag {
         TagEnd::CodeBlock => {
+          if !code_block_has_text {
+            tokens.push(Token::CodeBlock { text: CowStr::Borrowed(""), language: current_code_language.take() });
+          }
           in_code_block = false;
           current_code_language = None;
         }
@@ -1777,6 +1785,64 @@ mod tests {
     let md = parse("```\ncode\n```");
     if let Some(Token::CodeBlock { language, .. }) = md.tokens.first() {
       assert!(language.is_none());
+    }
+  }
+
+  /// The code blocks of `md`, as their text and language.
+  fn code_blocks(md: &str) -> Vec<(String, Option<String>)> {
+    parse(md)
+      .tokens
+      .iter()
+      .filter_map(|t| match t {
+        Token::CodeBlock { text, language } => Some((text.to_string(), language.as_deref().map(str::to_owned))),
+        _ => None,
+      })
+      .collect()
+  }
+
+  /// pulldown-cmark gives no text for a fence with no lines, so the end of the block gives its token.
+  #[test]
+  fn an_empty_fence_is_an_empty_code_block() {
+    let empty = |language: Option<&str>| vec![(String::new(), language.map(str::to_owned))];
+    assert_eq!(code_blocks("```\n```"), empty(None));
+    assert_eq!(code_blocks("```py\n```"), empty(Some("py")));
+    assert_eq!(code_blocks("~~~py\n~~~"), empty(Some("py")));
+    assert_eq!(code_blocks("```\n\n```"), empty(None));
+    assert_eq!(code_blocks("```py\n\n\n```"), empty(Some("py")));
+    // An open fence runs to the end of the text.
+    assert_eq!(code_blocks("```py"), empty(Some("py")));
+    assert_eq!(code_blocks("Intro\n\n```py\n"), empty(Some("py")));
+    assert_eq!(code_blocks("Text before.\n\n```\n```\n\nText after."), empty(None));
+  }
+
+  #[test]
+  fn a_code_block_with_text_is_one_token() {
+    assert_eq!(code_blocks("```py\na\n\nb\n\n```"), vec![("a\n\nb".to_owned(), Some("py".to_owned()))]);
+    assert_eq!(code_blocks("    indented\n"), vec![("indented".to_owned(), None)]);
+  }
+
+  /// An empty code block has the tokens around it of a code block with one line, in a list item, where the
+  /// block starts its own row after an empty marker, and in a blockquote.
+  #[test]
+  fn an_empty_code_block_has_the_tokens_of_a_one_line_block() {
+    for (empty, one_line) in [
+      ("- item\n\n  ```py\n  ```\n- next", "- item\n\n  ```py\n  x\n  ```\n- next"),
+      ("- item\n  ```\n  ```", "- item\n  ```\n  x\n  ```"),
+      ("> ```\n> ```", "> ```\n> x\n> ```"),
+      ("> Quote.\n>\n> ```\n> ```\n\nAfter.", "> Quote.\n>\n> ```\n> x\n> ```\n\nAfter."),
+    ] {
+      let (empty_md, one_line_md) = (parse(empty), parse(one_line));
+      fn kinds<'s>(tokens: &[Token<'s>]) -> Vec<std::mem::Discriminant<Token<'s>>> {
+        tokens.iter().map(std::mem::discriminant).collect()
+      }
+      assert_eq!(
+        kinds(&empty_md.tokens),
+        kinds(&one_line_md.tokens),
+        "{:?}\n{:?}",
+        empty_md.tokens,
+        one_line_md.tokens
+      );
+      assert_eq!(code_blocks(empty), vec![(String::new(), code_blocks(one_line)[0].1.clone())], "{empty:?}");
     }
   }
 
@@ -2544,6 +2610,9 @@ Next [![a](u1)![b](u2)](t) and [a
 End [![z ![n](u7) w](u5)](t5).
 "#;
 
+  /// Empty fences, with and without a language, with a blank line, in a list item and in a blockquote.
+  const EMPTY_FENCES: &str = "Intro\n\n```\n```\n\n```py\n```\n\n~~~\n\n~~~\n\n- item\n\n  ```\n  ```\n- next\n\n> ```\n> ```\n\nEnd.\n\n```py\n";
+
   fn stream_documents() -> Vec<String> {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut docs = vec![
@@ -2551,6 +2620,7 @@ End [![z ![n](u7) w](u5)](t5).
       format!("{RESUME_EDGES}\n<div>late html</div>\n\nMore."),
       format!("{RESUME_EDGES}\n[ref]: https://example.com\n"),
       LINKED_IMAGES.to_string(),
+      EMPTY_FENCES.to_string(),
     ];
     for entry in std::fs::read_dir(root.join("examples/markdown")).unwrap() {
       docs.push(std::fs::read_to_string(entry.unwrap().path()).unwrap());
