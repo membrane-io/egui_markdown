@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-01
+
 ### Breaking
 
 - The crates need egui 0.38, for `Visuals::code`, `Visuals::table`, `LayoutSection::wrap_indent`, and the
@@ -229,6 +231,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Two examples: `simple` (editor + rendered output), `advanced` (style editor, custom link handlers, inline widgets, streaming simulation).
 
 [Unreleased]: https://github.com/membrane-io/egui_markdown/commits/main
+[0.2.0]: https://crates.io/crates/egui_markdown/0.2.0
 [0.1.0]: https://crates.io/crates/egui_markdown/0.1.0
 [#1]: https://github.com/membrane-io/egui_markdown/pull/1
 [#2]: https://github.com/membrane-io/egui_markdown/pull/2
