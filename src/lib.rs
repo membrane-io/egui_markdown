@@ -91,8 +91,8 @@
 //!   [`MarkdownLabel::max_lines`] and [`MarkdownLabel::overflow_wrap`].
 //! - Code themes: `MarkdownLabel::code_theme` sets the syntect theme of one label, and `set_code_themes`
 //!   installs a dark and a light theme for all labels of a context.
-//! - Code blocks: [`MarkdownLabel::code_block_buttons`], [`MarkdownLabel::scroll_code_blocks`] and
-//!   [`MarkdownLabel::shrink_code_blocks`].
+//! - Code blocks: [`MarkdownLabel::code_block_buttons`], [`MarkdownLabel::code_block_buttons_on_hover`],
+//!   [`MarkdownLabel::scroll_code_blocks`] and [`MarkdownLabel::shrink_code_blocks`].
 //! - Size: [`MarkdownLabel::hug_content`], [`MarkdownLabel::calculate_size`] and
 //!   [`MarkdownLabel::layout_in_ui`].
 //!

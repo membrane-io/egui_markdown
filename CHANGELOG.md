@@ -15,6 +15,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   opens the image. `ImageLoad::Text` shows the alt text as plain text, with no link to the image, which suits
   untrusted text. `ImageLoad` is non-exhaustive, so that a later version can add an answer. ([#57])
 
+### Changed
+
+- The docs of `MarkdownLabel::map_job` say how a map that splits sections keeps the layout: it keeps the
+  empty sections that indent list items, keeps in one piece a section with a background, with right-to-left
+  text, or where a split changes the script that egui guesses for a piece, and splits only where a word starts.
+  ([#58])
+- The fade of the `streaming` example no longer moves the text, a fix to the example and not to the crate. A list
+  item showed at the left edge, and inline code was wider, until the text left the fade. The example fades in
+  words instead of characters, so that it keeps the kerning, and the fade finishes after the last character
+  instead of stopping at once. ([#58])
+
 ### Fixed
 
 - An empty fenced code block showed nothing, and a fenced block with only blank lines showed a thin strip. A
@@ -294,4 +305,5 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 [#53]: https://github.com/membrane-io/egui_markdown/pull/53
 [#56]: https://github.com/membrane-io/egui_markdown/pull/56
 [#57]: https://github.com/membrane-io/egui_markdown/pull/57
+[#58]: https://github.com/membrane-io/egui_markdown/pull/58
 [#61]: https://github.com/membrane-io/egui_markdown/pull/61
