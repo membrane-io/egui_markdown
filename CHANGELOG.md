@@ -23,6 +23,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   list item with a closing fence in the item, so the fence shows one box. ([#56])
 - Heal did not find a fence that starts on the line of a list marker, as in `` - ```bash ``, and added a backtick
   to its code while it streamed. ([#56])
+- An image without a size stretched to the available width, and in a scroll area it shrank to the height of
+  the view, so its size depended on where it was. It now shows at the size of its texture, as in a browser,
+  and shrinks only to the available width.
 
 ## [0.2.0] - 2026-12-01
 

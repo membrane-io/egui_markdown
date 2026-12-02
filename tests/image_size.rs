@@ -1,0 +1,207 @@
+//! An image without a size shows at the size of its texture, as an `<img>` without a size does in a browser. A
+//! wider image shrinks to the available width and keeps its aspect ratio. The available height does not bound it.
+#![cfg(feature = "images")]
+
+use egui::load::{ImageLoadResult, ImageLoader, ImagePoll, LoadError, SizeHint};
+use egui::{pos2, vec2, Context, Id, RawInput, Rect, UiBuilder, Vec2};
+use egui_markdown::MarkdownLabel;
+
+/// A 200 by 100 pixel image, which `image_context` loads.
+const PHOTO: &str = "bytes://photo.png";
+
+/// The size of [`PHOTO`] in points.
+const PHOTO_SIZE: Vec2 = vec2(200.0, 100.0);
+
+/// Each way to write an image without a size: a markdown image, an `<img>` tag, and a markdown image in a link.
+fn unsized_images(url: &str) -> [String; 3] {
+  [
+    format!("![photo]({url})"),
+    format!(r#"<img src="{url}" alt="photo">"#),
+    format!("[![photo]({url})](https://site.example)"),
+  ]
+}
+
+/// A PNG image of `width` by `height` pixels.
+fn png(width: u32, height: u32) -> Vec<u8> {
+  let image = image::RgbaImage::from_pixel(width, height, image::Rgba([200, 30, 30, 255]));
+  let mut bytes = std::io::Cursor::new(Vec::new());
+  image.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+  bytes.into_inner()
+}
+
+/// A context with the image loaders and [`PHOTO`], at `pixels_per_point`. The loader decodes the image on a
+/// thread, so the function waits until the image is ready.
+fn image_context(pixels_per_point: f32) -> Context {
+  let ctx = Context::default();
+  ctx.set_pixels_per_point(pixels_per_point);
+  egui_extras::install_image_loaders(&ctx);
+  ctx.include_bytes(PHOTO, png(200, 100));
+  for _ in 0..1000 {
+    if matches!(ctx.try_load_image(PHOTO, Default::default()), Ok(ImagePoll::Ready { .. })) {
+      return ctx;
+    }
+    std::thread::sleep(std::time::Duration::from_millis(5));
+  }
+  panic!("the image did not load");
+}
+
+/// The `Ui` that a test shows the label in.
+#[derive(Clone, Copy, Debug)]
+enum Place {
+  /// A 600 by 400 screen.
+  Screen,
+  /// A `Ui` of this width on the screen.
+  Width(f32),
+  /// A vertical `ScrollArea` of this height on the screen.
+  ScrollArea(f32),
+}
+
+/// The size that `show` gives the label of `text` in `place`, and the size that `calculate_size` measures there,
+/// after a few frames.
+fn sizes(ctx: &Context, text: &str, place: Place) -> (Vec2, Vec2) {
+  let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(600.0, 400.0));
+  let (mut shown, mut measured) = (Vec2::ZERO, Vec2::ZERO);
+  for _ in 0..3 {
+    let mut output = ctx.run_ui(RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+      let mut child = ui.new_child(UiBuilder::new().max_rect(screen));
+      let mut add = |ui: &mut egui::Ui| {
+        let label = MarkdownLabel::new(Id::NULL.with("image_size"), text).hug_content(true);
+        measured = label.calculate_size(ui);
+        shown = label.show(ui).response.rect.size();
+      };
+      match place {
+        Place::Screen => add(&mut child),
+        Place::Width(width) => {
+          child.set_max_width(width);
+          add(&mut child);
+        }
+        Place::ScrollArea(height) => {
+          egui::ScrollArea::vertical().max_height(height).show(&mut child, add);
+        }
+      }
+    });
+    output.textures_delta.clear();
+  }
+  (shown, measured)
+}
+
+/// The size that `show` gives the label of `text` in `place`. It also checks that `calculate_size` measures the
+/// same height. The widths can differ: in `calculate_size`, a block that the label culls takes the available
+/// width.
+fn shown_size(ctx: &Context, text: &str, place: Place) -> Vec2 {
+  let (shown, measured) = sizes(ctx, text, place);
+  assert!((measured.y - shown.y).abs() < 0.5, "{text:?} in {place:?}: measured {measured:?}, shown {shown:?}");
+  shown
+}
+
+/// With room for it, an image without a size shows at the size of its texture, in points. It does not stretch to
+/// the available size. As in a browser, an image pixel is a point also on a screen with more pixels per point.
+#[test]
+fn an_image_without_a_size_shows_at_its_natural_size() {
+  for pixels_per_point in [1.0, 2.0] {
+    let ctx = image_context(pixels_per_point);
+    for text in unsized_images(PHOTO) {
+      let (shown, _) = sizes(&ctx, &text, Place::Screen);
+      assert_eq!(shown, PHOTO_SIZE, "{text:?} at {pixels_per_point} pixels per point");
+    }
+  }
+}
+
+/// An image without a size that is wider than the available width shrinks to it and keeps its aspect ratio.
+#[test]
+fn an_image_without_a_size_shrinks_to_the_available_width() {
+  let ctx = image_context(1.0);
+  for text in unsized_images(PHOTO) {
+    let (shown, _) = sizes(&ctx, &text, Place::Width(100.0));
+    assert_eq!(shown, vec2(100.0, 50.0), "{text:?}");
+  }
+}
+
+/// The height of a scroll area does not bound an image: the image shows at the same size wherever it is, and the
+/// scroll area scrolls to it.
+#[test]
+fn an_image_without_a_size_is_not_bounded_by_the_height_of_a_scroll_area() {
+  let ctx = image_context(1.0);
+  for text in unsized_images(PHOTO) {
+    let (shown, _) = sizes(&ctx, &text, Place::ScrollArea(50.0));
+    assert_eq!(shown, PHOTO_SIZE, "{text:?}");
+  }
+}
+
+/// `calculate_size` measures an image without a size as tall as `show` shows it, in each place.
+#[test]
+fn an_image_without_a_size_measures_as_it_shows() {
+  let ctx = image_context(1.0);
+  for text in unsized_images(PHOTO) {
+    for place in [Place::Screen, Place::Width(100.0), Place::ScrollArea(50.0)] {
+      shown_size(&ctx, &text, place);
+    }
+  }
+}
+
+/// An image loader that keeps each `pending://` image loading, with no known size.
+struct PendingLoader;
+
+impl ImageLoader for PendingLoader {
+  fn id(&self) -> &str {
+    concat!(module_path!(), "::PendingLoader")
+  }
+
+  fn load(&self, _ctx: &Context, uri: &str, _size_hint: SizeHint) -> ImageLoadResult {
+    if uri.starts_with("pending://") {
+      Ok(ImagePoll::Pending { size: None })
+    } else {
+      Err(LoadError::NotSupported)
+    }
+  }
+
+  fn forget(&self, _uri: &str) {}
+
+  fn forget_all(&self) {}
+
+  fn byte_size(&self) -> usize {
+    0
+  }
+}
+
+/// While it loads, an image without a size takes the 24 point square of its spinner, as an image with a size
+/// does in a table cell. It does not fill the available space.
+#[test]
+fn an_image_without_a_size_takes_a_small_square_while_it_loads() {
+  let ctx = image_context(1.0);
+  ctx.add_image_loader(std::sync::Arc::new(PendingLoader));
+  for text in unsized_images("pending://photo.png") {
+    for place in [Place::Screen, Place::ScrollArea(50.0)] {
+      assert_eq!(shown_size(&ctx, &text, place), Vec2::splat(24.0), "{text:?} in {place:?}");
+    }
+  }
+}
+
+/// An image that fails to load shows its alt text after a warning sign, wider than the square of a loading image,
+/// and as tall as the text.
+#[test]
+fn an_image_that_fails_to_load_shows_its_alt_text() {
+  let ctx = image_context(1.0);
+  for text in unsized_images("does-not-exist.png") {
+    let size = shown_size(&ctx, &text, Place::Screen);
+    assert!(size.x > 24.0 && size.y < 24.0, "{text:?}: {size:?}");
+  }
+}
+
+/// An SVG without a size shows at the size that the SVG gives, in points, also on a screen with more pixels per
+/// point.
+#[cfg(feature = "svg")]
+#[test]
+fn an_svg_without_a_size_shows_at_its_natural_size() {
+  const SVG: &str = "bytes://shape.svg";
+  let svg =
+    r#"<svg xmlns="http://www.w3.org/2000/svg" width="80" height="40"><rect width="80" height="40" fill="red"/></svg>"#;
+  for pixels_per_point in [1.0, 2.0] {
+    let ctx = image_context(pixels_per_point);
+    ctx.include_bytes(SVG, svg.as_bytes().to_vec());
+    for text in unsized_images(SVG) {
+      assert_eq!(shown_size(&ctx, &text, Place::Screen), vec2(80.0, 40.0), "{text:?} at {pixels_per_point}");
+      assert_eq!(shown_size(&ctx, &text, Place::Width(40.0)), vec2(40.0, 20.0), "{text:?} at {pixels_per_point}");
+    }
+  }
+}

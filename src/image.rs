@@ -126,9 +126,14 @@ pub(crate) fn sized_image<'a>(url: &'a str, alt: &str, size: Vec2) -> egui::Imag
   with_alt_text(egui::Image::new(url).fit_to_exact_size(size).maintain_aspect_ratio(false), alt)
 }
 
-/// The image at `url`, as wide as it is, up to `max_width`, with a spinner while it loads.
+/// The image at `url` at the size of its texture, as a browser shows an `<img>` without a size, with a spinner
+/// while it loads. A wider image shrinks to `max_width` and keeps its aspect ratio. This is the size that
+/// [`image_size`] gives with no `width` or `height`, and the [`LOADING_SIDE`] square while the image loads.
+///
+/// The default fit of [`egui::Image`] would stretch the image to the available size, which also bounds the
+/// height. An image that fails to load takes the size of its alt text, as with the default fit.
 pub(crate) fn unsized_image<'a>(url: &'a str, alt: &str, max_width: f32) -> egui::Image<'a> {
-  with_alt_text(egui::Image::new(url).max_width(max_width), alt)
+  with_alt_text(egui::Image::new(url).fit_to_original_size(1.0).max_width(max_width), alt)
 }
 
 /// A screen reader reads the alt text, and an image that fails to load shows it in place of the image.
