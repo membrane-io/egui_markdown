@@ -65,9 +65,9 @@ cargo run --example hello_world  # One label in a scroll area. Start here.
 cargo run --example editor       # A text editor and the rendered output.
 cargo run --example streaming    # Text that arrives a few characters at a time.
 cargo run --example links        # A LinkHandler with tooltips, clicks and widgets.
-cargo run --example code_blocks  # Copy buttons, horizontal scrolling and syntect themes.
-cargo run --example style        # The MarkdownStyle editor.
-cargo run --example images --features images  # Images from URLs.
+cargo run --example code_blocks  # Copy buttons, on hover or always, horizontal scrolling and syntect themes.
+cargo run --example style        # The MarkdownStyle editor and the egui table style.
+cargo run --example images --features images  # Images from URLs, and LinkHandler::load_image.
 ```
 
 ## License

@@ -158,6 +158,15 @@ pub fn append_link_to_job(
     }
     let before = job.sections.len();
     if handler.layout_link(ui, text, href, job, font_id, link_color) {
+      // A section with no line height gets the row height of the text around the link, or of its own font
+      // when that is taller, so that a row that holds only the link is as tall as a row of text.
+      if let Some(line_height) = base_format.line_height {
+        for section in &mut job.sections[before..] {
+          if section.format.line_height.is_none() {
+            section.format.line_height = Some(section_line_height(ui, &section.format.font_id, line_height));
+          }
+        }
+      }
       return LinkAppend {
         is_block_widget: false,
         inline_widget_span: None,
@@ -423,6 +432,46 @@ pub(crate) fn code_block_indent(
   }
 }
 
+/// The height of the blank row that the newline `tokens[index]` ends, when a code block in the galley is next to
+/// the row. `None` for any other newline.
+///
+/// The background of a code block reaches into the blank row above and below it by the padding of the block. The
+/// row holds that padding and the space that the segmented path puts between two blocks, so the background has the
+/// same space around it as the frame of a scrolling code block. A row between two code blocks holds the padding of
+/// both.
+fn code_block_gap_row(
+  ui: &Ui,
+  tokens: &[Token<'_>],
+  index: usize,
+  scroll_code_blocks: bool,
+  style: &MarkdownStyle,
+) -> Option<f32> {
+  if scroll_code_blocks || index == 0 || !matches!(tokens[index - 1], Token::Newline) {
+    return None;
+  }
+  let after_code = index >= 2 && matches!(tokens[index - 2], Token::CodeBlock { .. });
+  // A code block in a list item comes after an empty marker.
+  let before_code = match tokens.get(index + 1) {
+    Some(Token::CodeBlock { .. }) => true,
+    Some(Token::ListMarker { marker, .. }) if marker.is_empty() => {
+      matches!(tokens.get(index + 2), Some(Token::CodeBlock { .. }))
+    }
+    _ => false,
+  };
+  if !after_code && !before_code {
+    return None;
+  }
+  let padding = &style.code_block.padding;
+  let mut height = ui.spacing().item_spacing.y + style.block_spacing;
+  if after_code {
+    height += padding[3];
+  }
+  if before_code {
+    height += padding[1];
+  }
+  Some(height)
+}
+
 /// Whether `tokens` hold a token that [`build_layout`] puts in [`LayoutResult::segment_breaks`], so that the
 /// label must take the segmented path.
 ///
@@ -497,7 +546,13 @@ pub fn build_layout(
       Token::Newline => {
         // The newline that ends the row of a rule takes the height of the rule, so the row stays short.
         let after_rule = token_index.checked_sub(1).is_some_and(|i| matches!(tokens[i], Token::HorizontalRule));
-        let format = if after_rule { hr_format.clone() } else { base_format.clone() };
+        let format = if after_rule {
+          hr_format.clone()
+        } else if let Some(height) = code_block_gap_row(ui, tokens, token_index, scroll_code_blocks, style_ref) {
+          TextFormat { line_height: Some(height), ..base_format.clone() }
+        } else {
+          base_format.clone()
+        };
         push_section(&mut job, "\n", 0.0, format);
         section_to_token.push(token_index);
       }
