@@ -23,6 +23,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   list item with a closing fence in the item, so the fence shows one box. ([#56])
 - Heal did not find a fence that starts on the line of a list marker, as in `` - ```bash ``, and added a backtick
   to its code while it streamed. ([#56])
+- A code block has the same space above and below it with `scroll_code_blocks` on and off: the space that the
+  label puts between two blocks, such as between a paragraph and a table. Without `scroll_code_blocks`, two code
+  blocks next to each other were 5 points apart, and a code block was 11 points from text, where a scrolling code
+  block was 12 points from both.
 
 ## [0.2.0] - 2026-12-01
 
