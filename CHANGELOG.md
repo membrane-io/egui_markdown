@@ -70,6 +70,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `calculate_size` measured the same wrong height. Now the label does not cull a block with an image that loads,
   and the image takes its size when it loads. The label lays out that block on each frame until the image loads,
   and culls it again after. ([#64])
+- An HTML block, which shows as written, had no space above it, and its first line joined the row of the paragraph
+  before it. Now it is a block of its own, with the space of a paragraph above and below it, as on GitHub.
+  ([#NN])
 
 ## [0.2.0] - 2026-12-01
 

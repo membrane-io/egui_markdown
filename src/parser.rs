@@ -847,6 +847,48 @@ fn count_table_columns(row: &str) -> usize {
   row.replace("\\|", "").matches('|').count().saturating_sub(1)
 }
 
+/// End the row of the last token, and add a blank row after it, as between two blocks. At the start of the
+/// tokens, add nothing.
+fn ensure_double_newline(tokens: &mut Vec<Token<'_>>) {
+  if tokens.is_empty() {
+    return;
+  }
+  if !matches!(tokens.last(), Some(Token::Newline)) {
+    tokens.push(Token::Newline);
+    tokens.push(Token::Newline);
+  } else if tokens.len() > 1 && !matches!(tokens.get(tokens.len() - 2), Some(Token::Newline)) {
+    tokens.push(Token::Newline);
+  }
+}
+
+/// End the row of the last token.
+fn ensure_newline(tokens: &mut Vec<Token<'_>>) {
+  if tokens.is_empty() || !matches!(tokens.last(), Some(Token::Newline)) {
+    tokens.push(Token::Newline);
+  }
+}
+
+/// Start a paragraph or an HTML block, in `item_depth` list items and `list_depth` lists.
+fn start_text_block(tokens: &mut Vec<Token<'_>>, item_depth: usize, list_depth: usize, in_footnote_def: bool) {
+  let in_list_item = item_depth > 0;
+  let after_header_in_list = in_list_item
+    && tokens.last().is_some_and(|token| matches!(token, Token::Text { style, .. } if style.heading.is_some()));
+
+  let last = tokens.last();
+  if matches!(last, Some(Token::ListMarker { .. })) || matches!(last, Some(Token::TaskListMarker { .. })) {
+    // The text of an item starts on the row of its marker.
+  } else if after_header_in_list {
+    ensure_newline(tokens);
+  } else if in_list_item {
+    // A later block of a loose item starts its own row, at the x of the item text. A marker with no text
+    // sets that x.
+    ensure_double_newline(tokens);
+    tokens.push(Token::ListMarker { marker: CowStr::Borrowed(""), indent_level: list_depth });
+  } else if !in_footnote_def {
+    ensure_double_newline(tokens);
+  }
+}
+
 /// Parse markdown into a list of [`Token`]s.
 ///
 /// The parser reads CommonMark with the GitHub tables, strikethrough, footnotes and task lists, and the HTML
@@ -896,24 +938,6 @@ fn parse_into<'s>(s: &'s str, tokens: &mut Vec<Token<'s>>) {
   let mut in_table_head = false;
 
   let mut in_footnote_def = false;
-
-  let ensure_double_newline = |tokens: &mut Vec<Token>| {
-    if tokens.is_empty() {
-      return;
-    }
-    if !matches!(tokens.last(), Some(Token::Newline)) {
-      tokens.push(Token::Newline);
-      tokens.push(Token::Newline);
-    } else if tokens.len() > 1 && !matches!(tokens.get(tokens.len() - 2), Some(Token::Newline)) {
-      tokens.push(Token::Newline);
-    }
-  };
-
-  let ensure_newline = |tokens: &mut Vec<Token>| {
-    if tokens.is_empty() || !matches!(tokens.last(), Some(Token::Newline)) {
-      tokens.push(Token::Newline);
-    }
-  };
 
   let is_last_token_list_marker =
     |tokens: &[Token]| -> bool { matches!(tokens.last(), Some(Token::ListMarker { .. })) };
@@ -1153,25 +1177,8 @@ fn parse_into<'s>(s: &'s str, tokens: &mut Vec<Token<'s>>) {
       }
 
       Event::Start(tag) => match tag {
-        Tag::Paragraph => {
-          let in_list_item = item_depth > 0;
-          let after_header_in_list = in_list_item
-            && tokens.last().is_some_and(|token| matches!(token, Token::Text { style, .. } if style.heading.is_some()));
-
-          let last = tokens.last();
-          if matches!(last, Some(Token::ListMarker { .. })) || matches!(last, Some(Token::TaskListMarker { .. })) {
-            // The text of an item starts on the row of its marker.
-          } else if after_header_in_list {
-            ensure_newline(tokens);
-          } else if in_list_item {
-            // A later paragraph of a loose item starts its own row, at the x of the item text. A marker
-            // with no text sets that x.
-            ensure_double_newline(tokens);
-            tokens.push(Token::ListMarker { marker: CowStr::Borrowed(""), indent_level: list_stack.len() });
-          } else if !in_footnote_def {
-            ensure_double_newline(tokens);
-          }
-        }
+        // An HTML block shows as written, as a block of its own, like a paragraph.
+        Tag::Paragraph | Tag::HtmlBlock => start_text_block(tokens, item_depth, list_stack.len(), in_footnote_def),
         Tag::CodeBlock(code_block_kind) => {
           ensure_double_newline(tokens);
           if item_depth > 0 {
@@ -1323,7 +1330,8 @@ fn parse_into<'s>(s: &'s str, tokens: &mut Vec<Token<'s>>) {
           }
         }
         TagEnd::HtmlBlock => {
-          if let Some(html) = html_block.take() {
+          // The row of the last line ends with the block.
+          if let Some(html) = html_block.take().map(trim_end_newlines) {
             push_html(html, &current_style, tokens);
           }
         }
@@ -2769,10 +2777,10 @@ mod tests {
 
   #[test]
   fn a_rule_ends_its_row() {
-    // An HTML block adds no break of its own, so the newline after the rule keeps it off the row.
+    // An HTML block after a rule starts its own row, with a blank row above it, as a paragraph does.
     let md = parse("---\n<div>x</div>");
     assert!(
-      matches!(md.tokens.as_slice(), [Token::HorizontalRule, Token::Newline, Token::Text { .. }, ..]),
+      matches!(md.tokens.as_slice(), [Token::HorizontalRule, Token::Newline, Token::Newline, Token::Text { .. }]),
       "{:?}",
       md.tokens
     );
