@@ -5,11 +5,11 @@ use std::sync::Arc;
 
 use egui::epaint::{
   pos2,
-  text::{cursor::CCursor, CharIndex, Galley, Glyph, Row},
+  text::{cursor::CCursor, CharIndex, Galley, Glyph, PlacedRow, Row},
 };
 use egui::{
   text::LayoutJob, text_selection::LabelSelectionState, Align, Color32, Context, CursorIcon, FontId, FontSelection, Id,
-  Layout, Pos2, Rect, Response, Sense, Stroke, TextStyle, TextWrapMode, Ui, UiBuilder, Vec2,
+  Layout, Pos2, Rangef, Rect, Response, Sense, Stroke, TextStyle, TextWrapMode, Ui, UiBuilder, Vec2,
 };
 
 use egui::epaint::text::ByteRangeExt as _;
@@ -1572,7 +1572,8 @@ impl<'a> MarkdownLabel<'a> {
             let descent = sg.font_height - sg.font_ascent;
             let y = ui.painter().round_to_pixel_center(galley_pos.y + row.pos.y + sg.pos.y + descent * 0.5);
             let x = galley_pos.x;
-            ui.painter().line_segment([pos2(x + sg.pos.x, y), pos2(x + eg.pos.x + eg.advance_width, y)], stroke);
+            let (min_x, max_x) = (glyph_x(row, sg).min, glyph_x(row, eg).max);
+            ui.painter().line_segment([pos2(x + min_x, y), pos2(x + max_x, y)], stroke);
           }
         }
       }
@@ -1752,7 +1753,8 @@ pub(crate) fn inline_widget_rows(galley: &Galley, origin: Pos2, chars: std::ops:
     }
     let first = &row.glyphs[start - row_chars.start];
     let last = &row.glyphs[end - 1 - row_chars.start];
-    let rect = Rect::from_min_max(pos2(first.pos.x, row.min_y()), pos2(last.max_x(), row.max_y()));
+    let rect =
+      Rect::from_min_max(pos2(glyph_x(row, first).min, row.min_y()), pos2(glyph_x(row, last).max, row.max_y()));
     rows
       .push(InlineWidgetRow { rect: rect.translate(origin.to_vec2()), chars: start - chars.start..end - chars.start });
   }
@@ -1892,15 +1894,22 @@ pub fn cursor_from_pos(galley: &Galley, pos: Pos2) -> Option<u32> {
   for row in &galley.rows {
     let is_pos_within_row = row.min_y() <= pos.y && pos.y <= row.max_y();
     if is_pos_within_row {
-      if let Some(column) =
-        row.glyphs.iter().position(|glyph| glyph.pos.x <= pos.x && glyph.pos.x + glyph.advance_width >= pos.x)
-      {
+      if let Some(column) = row.glyphs.iter().position(|glyph| glyph_x(row, glyph).contains(pos.x)) {
         return Some(index + column as u32);
       }
     }
     index += row.char_count_including_newline().0 as u32;
   }
   None
+}
+
+/// The x range of `glyph` on `row` in its galley, from its left edge to its right edge.
+///
+/// The x of a glyph is from the start of its row, and the x of the row is in the position of the row. A row
+/// that a list item wraps onto starts at the wrap indent of the item.
+pub(crate) fn glyph_x(row: &PlacedRow, glyph: &Glyph) -> Rangef {
+  let x = row.pos.x + glyph.pos.x;
+  Rangef::new(x, x + glyph.advance_width)
 }
 
 /// The glyph of the character at `index` in `galley`, and the index of its row.
