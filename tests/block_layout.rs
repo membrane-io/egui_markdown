@@ -178,3 +178,62 @@ fn a_quote_in_a_list_item_starts_at_the_item_text() {
     }
   }
 }
+
+impl Painted {
+  /// The rect of the row of the `n`th bullet, from 0, and the x of the bullet.
+  #[track_caller]
+  fn bullet(&self, n: usize) -> (Rect, f32) {
+    let bullets = self
+      .rows
+      .iter()
+      .flat_map(|row| row.text.chars().zip(&row.xs).filter(|(c, _)| *c == '•').map(|(_, x)| (row.rect, *x)));
+    bullets.clone().nth(n).unwrap_or_else(|| panic!("{} bullets", bullets.count()))
+  }
+}
+
+/// A quote on the line of a list marker, as in `- > quote`, starts on the row of the bullet, at the x of the item
+/// text, as on GitHub. The bullet gets no row of its own.
+#[test]
+fn a_quote_on_the_marker_line_starts_on_the_row_of_the_bullet() {
+  let (bar_offset, text_offset) = quote_offsets();
+  let item_x = paint("- Text.\n", 400.0, false).x_of("Text.");
+  let painted = paint("- > A quote on the marker line.\n", 400.0, false);
+  let (bullet_row, _) = painted.bullet(0);
+  let quote_row = painted.row("A quote").rect;
+  assert!(
+    (bullet_row.center().y - quote_row.center().y).abs() < 0.5,
+    "the bullet is on the row {bullet_row:?}, and the quote on the row {quote_row:?}"
+  );
+  let [bar] = painted.bars[..] else { panic!("one bar, got {:?}", painted.bars) };
+  assert!((bar[0].x - item_x - bar_offset).abs() < 1.0, "the bar is at x {}, the item text at x {item_x}", bar[0].x);
+  let quote_x = painted.x_of("A quote");
+  assert!((quote_x - item_x - text_offset).abs() < 1.0, "the quote is at x {quote_x}, the item text at x {item_x}");
+}
+
+/// A code block on the line of a list marker, as in `` - ```rust ``, starts on the row of the bullet, at the x of the
+/// item text, as on GitHub: the bullet is on the row of the first line of code, left of the block. The block has
+/// the space of a block above it, and so the item is as far from the item before it as an item that starts with a
+/// paragraph and has a code block after it.
+#[test]
+fn a_code_block_on_the_marker_line_starts_on_the_row_of_the_bullet() {
+  let item_x = paint("- Text.\n", 400.0, false).x_of("Text.");
+  let md = "- An item.\n- ```\n  let x = 1;\n  let y = 2;\n  ```\n- The next item.\n";
+  for scroll in [false, true] {
+    let painted = paint(md, 400.0, scroll);
+    let [code] = painted.code[..] else { panic!("scroll {scroll}: one code block, got {:?}", painted.code) };
+    let (bullet_row, bullet_x) = painted.bullet(1);
+    let first_line = painted.row("let x").rect;
+    assert!(
+      (bullet_row.bottom() - first_line.bottom()).abs() < 1.0,
+      "scroll {scroll}: the bullet is on the row {bullet_row:?}, and the first line of code on the row {first_line:?}"
+    );
+    assert!(bullet_x < code.min.x, "scroll {scroll}: the bullet at x {bullet_x} is in the code block {code:?}");
+    assert!((code.min.x - item_x).abs() < 1.0, "scroll {scroll}: the code block {code:?}, the item text at x {item_x}");
+    let above = code.top() - painted.row("An item.").rect.bottom();
+    let below = painted.row("The next item.").rect.top() - code.bottom();
+    assert!(
+      (above - below).abs() < 1.0,
+      "scroll {scroll}: the block is {above} below the item before, {below} above the next"
+    );
+  }
+}

@@ -18,6 +18,12 @@ fn section_line_height(ui: &Ui, font_id: &FontId, min_height: f32) -> f32 {
   min_height.max(ui.ctx().fonts_mut(|f| f.row_height(font_id)))
 }
 
+/// The row height of the body text of a label that sets its text in `font_id`. Every section in that font, a blank
+/// row included, has this height.
+pub(crate) fn body_line_height(ui: &Ui, font_id: &FontId, style: &MarkdownStyle) -> f32 {
+  section_line_height(ui, font_id, style.line_height_ratio * font_id.size)
+}
+
 /// A list marker is right-aligned in a slot as wide as this string in the body font, so that the bullets
 /// and the numbers of one nesting level start their text at the same x.
 const MARKER_SLOT_REFERENCE: &str = "99. ";
@@ -413,8 +419,9 @@ pub(crate) fn marker_layout(
   MarkerLayout { leading, marker_font, marker_width, trailing }
 }
 
-/// The x of the item text, when `previous` is the empty [`Token::ListMarker`] that the parser puts
-/// before a code block or a quote in a list item. `None` for any other token.
+/// The x of the item text, when `previous` is a [`Token::ListMarker`]: the empty marker that the parser puts
+/// before a code block or a quote in a list item, or the marker of an item that starts with the block. `None` for
+/// any other token.
 pub(crate) fn item_block_indent(
   ui: &Ui,
   previous: Option<&Token<'_>>,
@@ -423,9 +430,9 @@ pub(crate) fn item_block_indent(
   style: &MarkdownStyle,
 ) -> Option<f32> {
   match previous {
-    Some(Token::ListMarker { marker, indent_level }) if marker.is_empty() => {
+    Some(Token::ListMarker { marker, indent_level }) => {
       let MarkerLayout { leading, marker_width, trailing, .. } =
-        marker_layout(ui, "", font_id, *indent_level, blockquote_depth, style);
+        marker_layout(ui, marker, font_id, *indent_level, blockquote_depth, style);
       Some(leading + marker_width + trailing.max(0.0))
     }
     _ => None,
@@ -450,14 +457,11 @@ fn code_block_gap_row(
     return None;
   }
   let after_code = index >= 2 && matches!(tokens[index - 2], Token::CodeBlock { .. });
-  // A code block in a list item comes after an empty marker.
-  let before_code = match tokens.get(index + 1) {
-    Some(Token::CodeBlock { .. }) => true,
-    Some(Token::ListMarker { marker, .. }) if marker.is_empty() => {
-      matches!(tokens.get(index + 2), Some(Token::CodeBlock { .. }))
-    }
-    _ => false,
-  };
+  // A code block in a list item comes after an empty marker, or after the marker of an item that starts with it.
+  let before_code = tokens[index + 1..]
+    .iter()
+    .find(|token| !token.is_list_marker())
+    .is_some_and(|token| matches!(token, Token::CodeBlock { .. }));
   if !after_code && !before_code {
     return None;
   }
@@ -531,7 +535,7 @@ pub fn build_layout(
   let mut marker_section: Option<usize> = None;
 
   // Every section in the label font, a blank row included, has the body row height.
-  let body_line_height = section_line_height(ui, &font_id, style.line_height_ratio * font_id.size);
+  let body_line_height = body_line_height(ui, &font_id, style);
   let base_format = text_format(font_id.clone(), color, body_line_height);
   let transparent_format = TextFormat { color: Color32::TRANSPARENT, ..base_format.clone() };
   let hr_format = TextFormat { line_height: Some(style.horizontal_rule.height), ..transparent_format.clone() };

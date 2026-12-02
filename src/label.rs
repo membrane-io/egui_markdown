@@ -17,7 +17,7 @@ use egui::epaint::text::ByteRangeExt as _;
 #[cfg(not(feature = "syntax_highlighting"))]
 use crate::layout::highlight_code;
 use crate::layout::{
-  build_layout, item_block_indent, needs_segmentation, section_for_char, CodeThemeArg, LayoutResult,
+  body_line_height, build_layout, item_block_indent, needs_segmentation, section_for_char, CodeThemeArg, LayoutResult,
 };
 #[cfg(feature = "syntax_highlighting")]
 use crate::layout::{scrolling_code_galley, StreamingCodeCache};
@@ -1013,11 +1013,13 @@ impl<'a> MarkdownLabel<'a> {
           after_block(&mut i, &mut text_start, end, ui);
         }
         Token::CodeBlock { text, language } if self.scroll_code_blocks => {
-          // The empty marker that the parser puts before a code block in a list item gives the x of the
-          // block. It is not text, so the flush leaves it out.
+          // The marker before a code block in a list item gives the x of the block: the empty marker that the
+          // parser puts before it, which is not text, so the flush leaves it out, or the marker of an item that
+          // starts with the block, which shows left of it.
           let previous = i.checked_sub(1).filter(|&p| p >= text_start).map(|p| &tokens[p]);
           let indent = item_block_indent(ui, previous, font, 0, style);
-          let text_end = if indent.is_some() { i - 1 } else { i };
+          let markers = markers_before_block(tokens, text_start, i);
+          let text_end = markers.or(indent.map(|_| i - 1)).unwrap_or(i);
           let had_content = text_start < text_end;
           self.flush_text_range(ui, tokens, font, color, text_start, text_end, style, revision, out);
           before_block(had_content, ui);
@@ -1027,6 +1029,12 @@ impl<'a> MarkdownLabel<'a> {
             text_start = i;
             after_block(&mut i, &mut text_start, end, ui);
             continue;
+          }
+          if let Some(markers) = markers {
+            // The row of the markers ends at the bottom of the first line of code, as in the galley.
+            let code_row = ui.fonts_mut(|f| f.row_height(&FontId::monospace(code_font_size)));
+            let offset = style.code_block.padding[1] + code_row - body_line_height(ui, font, style);
+            self.show_markers_beside_block(ui, tokens, font, color, markers, i, offset, style, revision, out);
           }
           let before = ui.available_rect_before_wrap().min;
           let show = |ui: &mut Ui| {
@@ -1125,14 +1133,18 @@ impl<'a> MarkdownLabel<'a> {
           after_block(&mut i, &mut text_start, end, ui);
         }
         Token::BlockquoteStart => {
-          // The empty marker that the parser puts before a quote in a list item gives the x of the quote, as for a
-          // code block.
+          // The marker before a quote in a list item gives the x of the quote, as for a code block. The markers
+          // of an item that starts with the quote show on the row of its first line.
           let previous = i.checked_sub(1).filter(|&p| p >= text_start).map(|p| &tokens[p]);
           let item_indent = item_block_indent(ui, previous, font, 0, style);
-          let text_end = if item_indent.is_some() { i - 1 } else { i };
+          let markers = markers_before_block(tokens, text_start, i);
+          let text_end = markers.or(item_indent.map(|_| i - 1)).unwrap_or(i);
           let had_content = text_start < text_end;
           self.flush_text_range(ui, tokens, font, color, text_start, text_end, style, revision, out);
           before_block(had_content, ui);
+          if let Some(markers) = markers {
+            self.show_markers_beside_block(ui, tokens, font, color, markers, i, 0.0, style, revision, out);
+          }
 
           // Find the matching BlockquoteEnd.
           let bq_start = i + 1;
@@ -1204,6 +1216,28 @@ impl<'a> MarkdownLabel<'a> {
 
     // Flush remaining text.
     self.flush_text_range(ui, tokens, font, color, text_start, end, style, revision, out);
+  }
+
+  /// Show the list markers `start..end`, the markers of an item that starts with a block, left of the block, `offset`
+  /// below its top. The markers take no space, so the block below them gives the height.
+  #[allow(clippy::too_many_arguments)]
+  fn show_markers_beside_block(
+    &self,
+    ui: &mut Ui,
+    tokens: &[Token<'_>],
+    font: &FontId,
+    color: Color32,
+    start: usize,
+    end: usize,
+    offset: f32,
+    style: &MarkdownStyle,
+    revision: Revision,
+    out: &mut Rendered,
+  ) {
+    let mut rect = ui.available_rect_before_wrap();
+    rect.min.y += offset;
+    let mut marker_ui = ui.new_child(UiBuilder::new().id_salt(self.id.with(("markers", start))).max_rect(rect));
+    self.flush_text_range(&mut marker_ui, tokens, font, color, start, end, style, revision, out);
   }
 
   /// Show an image that the label does not load as a link with the text of [`crate::image::image_link_text`], and
@@ -1629,6 +1663,14 @@ impl<'a> MarkdownLabel<'a> {
     crate::layout::open_link(ui, response, self.link_handler, text, href);
     true
   }
+}
+
+/// The start of the list markers right before the block `tokens[block]`, after `start`, when the last of them has
+/// text: the markers of an item that starts with the block, as in `- > quote`. `None` when no such marker is there,
+/// as before the empty marker that the parser puts before a later block of an item.
+fn markers_before_block(tokens: &[Token<'_>], start: usize, block: usize) -> Option<usize> {
+  let first = (start..block).rev().take_while(|&at| tokens[at].is_list_marker()).last()?;
+  (!tokens[block - 1].text().is_empty()).then_some(first)
 }
 
 /// The token of each section in `sections`, after a `map_job` rewrote the sections that the layout built.

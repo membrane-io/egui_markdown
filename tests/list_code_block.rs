@@ -69,14 +69,18 @@ fn assert_code_block_in_item(md: &str, item: &str) {
     );
     for row in &rows {
       if row.text.contains("let ") {
+        // In an item that starts with the block, the first line of code is on the row of the bullet, after it.
+        let start = if row.text.starts_with("• ") { 2 } else { 0 };
         assert!(
-          row.xs[0] >= text_x - 1.0,
+          row.xs[start] >= text_x - 1.0,
           "scroll={scroll}: the code line {:?} starts at x {}, left of the item text at x {text_x}",
           row.text,
-          row.xs[0]
+          row.xs[start]
         );
       } else if !row.text.trim().is_empty() {
-        assert!(!row.rect.intersects(code), "scroll={scroll}: the code block {code:?} covers {:?}", row.text);
+        // The bullet of an item that starts with the block ends where the block starts.
+        let overlap = row.rect.intersect(code);
+        assert!(!overlap.is_positive(), "scroll={scroll}: the code block {code:?} covers {:?}", row.text);
       }
     }
   }

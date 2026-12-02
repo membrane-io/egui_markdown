@@ -79,6 +79,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A quote in a list item had its bar at the left edge of the list, and its text and its code blocks at the x of the
   item text past the bar. Now the quote starts at the x of the item text, as on GitHub, and a list or a code block
   in it lays out from the edge of the quote. ([#NN])
+- A quote or a code block on the line of a list marker, as in `- > quote` or `` - ```bash ``, put the bullet on a
+  row of its own above the block. Now the bullet is on the row of the first line of the block, left of the block,
+  as on GitHub. ([#NN])
 
 ## [0.2.0] - 2026-12-01
 

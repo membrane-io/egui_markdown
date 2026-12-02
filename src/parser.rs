@@ -868,6 +868,17 @@ fn ensure_newline(tokens: &mut Vec<Token<'_>>) {
   }
 }
 
+/// Put a blank row before the row of the list markers at the end of `tokens`, when a single newline ends the row
+/// before them. The tokens of an item start with its marker, so the blank row comes before the item.
+fn blank_row_before_markers(tokens: &mut Vec<Token<'_>>) {
+  let row_start = tokens.iter().rposition(|token| !token.is_list_marker()).map_or(0, |at| at + 1);
+  let single_newline =
+    row_start >= 1 && tokens[row_start - 1].is_newline() && (row_start < 2 || !tokens[row_start - 2].is_newline());
+  if single_newline {
+    tokens.insert(row_start, Token::Newline);
+  }
+}
+
 /// Start a paragraph or an HTML block, in `item_depth` list items and `list_depth` lists.
 fn start_text_block(tokens: &mut Vec<Token<'_>>, item_depth: usize, list_depth: usize) {
   let in_list_item = item_depth > 0;
@@ -1183,11 +1194,18 @@ fn parse_into<'s>(s: &'s str, tokens: &mut Vec<Token<'s>>) {
         // An HTML block shows as written, as a block of its own, like a paragraph.
         Tag::Paragraph | Tag::HtmlBlock => start_text_block(tokens, item_depth, list_stack.len() - list_base),
         Tag::CodeBlock(code_block_kind) => {
-          ensure_double_newline(tokens);
-          if item_depth > 0 {
-            // A code block in an item starts a row of its own, at the x of the item text, as a later
-            // paragraph of the item does. A marker with no text sets that x.
-            tokens.push(Token::ListMarker { marker: CowStr::Borrowed(""), indent_level: list_stack.len() - list_base });
+          if item_depth > 0 && is_last_token_list_marker(tokens) {
+            // A code block on the line of a marker starts on the row of the marker, at the x of the item text.
+            // A blank row above the row holds the space above the block.
+            blank_row_before_markers(tokens);
+          } else {
+            ensure_double_newline(tokens);
+            if item_depth > 0 {
+              // A code block in an item starts a row of its own, at the x of the item text, as a later
+              // paragraph of the item does. A marker with no text sets that x.
+              tokens
+                .push(Token::ListMarker { marker: CowStr::Borrowed(""), indent_level: list_stack.len() - list_base });
+            }
           }
 
           current_code_language = match code_block_kind {
