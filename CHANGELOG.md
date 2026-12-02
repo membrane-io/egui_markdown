@@ -64,6 +64,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   indent of a wrapped row, or on text just before a link on it, opened the link, and a click on the end of the
   link did nothing. They now line up with their text. A pointer between two letters of a link no longer falls
   through it. ([#63])
+- An image without a size that was outside the view when it finished loading, in a block or in a table cell, kept
+  the height of its loading square until it scrolled into the view, as in a streamed reply that the user scrolled
+  up from. The label and the scroll bar were too short, and jumped when the image came into the view, and
+  `calculate_size` measured the same wrong height. Now the label does not cull a block with an image that loads,
+  and the image takes its size when it loads. The label lays out that block on each frame until the image loads,
+  and culls it again after. ([#64])
 
 ## [0.2.0] - 2026-12-01
 
@@ -334,3 +340,4 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 [#61]: https://github.com/membrane-io/egui_markdown/pull/61
 [#62]: https://github.com/membrane-io/egui_markdown/pull/62
 [#63]: https://github.com/membrane-io/egui_markdown/pull/63
+[#64]: https://github.com/membrane-io/egui_markdown/pull/64

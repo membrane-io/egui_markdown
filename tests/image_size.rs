@@ -151,7 +151,7 @@ fn an_image_without_a_size_measures_as_it_shows() {
 /// `calculate_size` measures the size that `show` gives a label that hugs its content, on each frame, also for an
 /// image narrower than the available width. On a later frame, the measure culls a block whose size it knows, and
 /// the block still counts at its own width, not at the available width. The image has loaded before the first
-/// frame: `calculate_size` sees an image load only when `show` shows it, a frame late.
+/// frame.
 ///
 /// `calculate_size` measures the width of the content also for a label that does not hug its content. That label
 /// shows its text as wide as the available width, but an image at its own width. `size_and_culling.rs` checks a
@@ -287,6 +287,129 @@ fn a_loading_image_left_of_the_view_loads() {
   }
   assert_eq!(heights[0], heights[2], "the image loads: {heights:?}");
   assert_eq!(heights[4], heights[0] - 24.0 + 100.0, "the image loaded: {heights:?}");
+}
+
+/// A texture loader that loads nothing and counts the lookups of each `late://` image, which the label makes each
+/// time that it lays out the image. Egui asks it before its own texture loader, which caches a texture once it has
+/// it, and so asks the image loader no more.
+#[derive(Default)]
+struct LookupCounter {
+  lookups: std::sync::atomic::AtomicUsize,
+}
+
+impl egui::load::TextureLoader for LookupCounter {
+  fn id(&self) -> &str {
+    concat!(module_path!(), "::LookupCounter")
+  }
+
+  fn load(
+    &self,
+    _ctx: &Context,
+    uri: &str,
+    _texture_options: egui::TextureOptions,
+    _size_hint: SizeHint,
+  ) -> egui::load::TextureLoadResult {
+    if uri.starts_with("late://") {
+      self.lookups.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    Err(LoadError::NotSupported)
+  }
+
+  fn forget(&self, _uri: &str) {}
+
+  fn forget_all(&self) {}
+
+  fn byte_size(&self) -> usize {
+    0
+  }
+}
+
+/// One frame of [`below_the_view`]: the size that `show` gives the label, the size that `calculate_size` measures,
+/// and the number of lookups of the image in the frame.
+#[derive(Clone, Copy, Debug)]
+struct BelowTheView {
+  shown: Vec2,
+  measured: Vec2,
+  lookups: usize,
+}
+
+/// The frames of a label of `text` with a `late://` image that starts to load in the view, on frame 0, and is below
+/// the view from frame 1 on, as in a streamed reply that the user scrolled up from. The image loads on frame 3.
+fn below_the_view(text: &str, hug_content: bool) -> Vec<BelowTheView> {
+  let ctx = image_context(1.0);
+  let loader = std::sync::Arc::new(LateLoader::default());
+  ctx.add_image_loader(loader.clone());
+  let counter = std::sync::Arc::new(LookupCounter::default());
+  ctx.add_texture_loader(counter.clone());
+  let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(600.0, 400.0));
+  let mut frames = Vec::new();
+  for frame in 0..6 {
+    if frame == 3 {
+      loader.ready.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    let offset = if frame == 0 { 1000.0 } else { 0.0 };
+    let (mut shown, mut measured) = (Vec2::ZERO, Vec2::ZERO);
+    let mut output = ctx.run_ui(RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+      let mut child = ui.new_child(UiBuilder::new().max_rect(screen));
+      egui::ScrollArea::vertical().max_height(400.0).vertical_scroll_offset(offset).show(&mut child, |ui| {
+        ui.add_space(1000.0);
+        let label = MarkdownLabel::new(Id::NULL.with("below"), text).hug_content(hug_content);
+        measured = label.calculate_size(ui);
+        shown = label.show(ui).response.rect.size();
+      });
+    });
+    output.textures_delta.clear();
+    let lookups = counter.lookups.swap(0, std::sync::atomic::Ordering::Relaxed);
+    frames.push(BelowTheView { shown, measured, lookups });
+  }
+  frames
+}
+
+/// Check that the label of [`below_the_view`] lays out the image on each frame until it loads, and culls it from
+/// the frame after, so that a block does not stay unculled once its image has loaded.
+#[track_caller]
+fn assert_culled_once_loaded(text: &str, frames: &[BelowTheView]) {
+  let lookups: Vec<usize> = frames.iter().map(|frame| frame.lookups).collect();
+  assert!(lookups[..4].iter().all(|&n| n > 0), "{text:?}: the label lays out the loading image: {lookups:?}");
+  assert_eq!(lookups[4..], [0, 0], "{text:?}: the label culls the loaded image: {lookups:?}");
+}
+
+/// An image that starts to load and then scrolls below the view, as in a streamed reply that the user scrolled
+/// up from, takes its size when it loads, in a block and in a table cell. The label does not keep the height of
+/// its spinner until the image scrolls back into the view, and `calculate_size` measures the same height. Once the
+/// image has loaded, the label culls its block again.
+#[test]
+fn a_loading_image_below_the_view_takes_its_size_when_it_loads() {
+  let texts = ["Intro.\n\n![late](late://a.png)\n\nOutro.", "Intro.\n\n| Image |\n| --- |\n| ![late](late://a.png) |"];
+  for text in texts {
+    let frames = below_the_view(text, false);
+    let loading = frames[0].shown.y;
+    for (frame, sizes) in frames.iter().enumerate() {
+      let expected = if frame < 3 { loading } else { loading - 24.0 + 100.0 };
+      assert_eq!((sizes.shown.y, sizes.measured.y), (expected, expected), "{text:?}, frame {frame}: {frames:?}");
+    }
+    assert_culled_once_loaded(text, &frames);
+  }
+}
+
+/// An image with one side below the view takes the other side when it loads, from the aspect ratio of the 200 by
+/// 100 image: a height of 50 gives a width of 100, and a width of 50 a height of 25. While it loads, the image is
+/// a square of the side that the tag gives. `calculate_size` measures the width and the height that `show` gives a
+/// label that hugs its content.
+#[test]
+fn a_loading_image_with_one_side_below_the_view_takes_its_size_when_it_loads() {
+  let cases = [
+    (r#"<img src="late://a.png" alt="late" height="50">"#, vec2(100.0, 50.0)),
+    (r#"<img src="late://a.png" alt="late" width="50">"#, vec2(50.0, 25.0)),
+  ];
+  for (text, loaded) in cases {
+    let frames = below_the_view(text, true);
+    for (frame, sizes) in frames.iter().enumerate() {
+      let expected = if frame < 3 { Vec2::splat(50.0) } else { loaded };
+      assert_eq!((sizes.shown, sizes.measured), (expected, expected), "{text:?}, frame {frame}: {frames:?}");
+    }
+    assert_culled_once_loaded(text, &frames);
+  }
 }
 
 /// An image that fails to load shows its alt text after a warning sign, wider than the square of a loading image,

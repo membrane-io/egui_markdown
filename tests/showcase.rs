@@ -232,10 +232,9 @@ fn frame(ctx: &Context, size: Vec2, mut f: impl FnMut(&mut egui::Ui)) {
 /// A context with the image loaders and the embedded image of the example, loaded, as an app that embeds an image
 /// can load it at startup.
 ///
-/// The loader decodes the image on a thread, so without the wait, the frame that the image finishes loading in would
-/// depend on the speed of that thread. And a label that has culled the image while it loaded keeps the height of its
-/// loading square, which `known_bug_a_culled_image_keeps_the_height_of_its_loading_square` pins, so a streamed
-/// label would be shorter than a new one.
+/// The loader decodes the image on a thread, so without the wait, the frame that the image finishes loading in, and
+/// so the snapshots and the heights that the streaming test compares on each frame, would depend on the speed of that
+/// thread. The wait keeps the tests deterministic.
 fn context() -> Context {
   let ctx = Context::default();
   handler::include_images(&ctx);
@@ -432,74 +431,6 @@ fn known_bug_a_culled_label_leaves_out_the_height_of_an_inline_widget() {
   let measured_after = measured_height(&ctx, "no widgets", &handler);
   assert!((culled - unculled).abs() <= 0.5, "without inline widgets, a culled label is {culled} high, and {unculled}");
   assert!((measured_after - unculled).abs() <= 0.5, "without inline widgets, calculate_size measures {measured_after}");
-}
-
-/// An image loader that keeps the image `late://image.png` loading until `ready` is set, and then gives an image of
-/// 120 by 72 pixels, the size of the embedded image.
-#[cfg(feature = "images")]
-#[derive(Default)]
-struct LateLoader {
-  ready: std::sync::atomic::AtomicBool,
-}
-
-#[cfg(feature = "images")]
-impl egui::load::ImageLoader for LateLoader {
-  fn id(&self) -> &str {
-    concat!(module_path!(), "::LateLoader")
-  }
-
-  fn load(&self, _ctx: &Context, uri: &str, _size_hint: egui::load::SizeHint) -> egui::load::ImageLoadResult {
-    if uri != "late://image.png" {
-      Err(egui::load::LoadError::NotSupported)
-    } else if self.ready.load(std::sync::atomic::Ordering::Relaxed) {
-      Ok(egui::load::ImagePoll::Ready {
-        image: std::sync::Arc::new(egui::ColorImage::filled([120, 72], egui::Color32::RED)),
-      })
-    } else {
-      Ok(egui::load::ImagePoll::Pending { size: None })
-    }
-  }
-
-  fn forget(&self, _uri: &str) {}
-
-  fn forget_all(&self) {}
-
-  fn byte_size(&self) -> usize {
-    0
-  }
-}
-
-/// A known bug: an image without a size that starts to load in a label, and is below the screen when it finishes
-/// loading, keeps the height of its 24 point loading square until it comes into the view. The label culls the block
-/// of the image from its cached size, and so does `calculate_size`. A streamed reply that the user scrolled up from
-/// gets an image below the view in this way, and so does the label of `every_prefix_of_the_showcase_streams`
-/// without the wait in [`context`].
-///
-/// The test pins the bug. Once it fails, the fix of the branch `thomas/culled-image-load` has merged: remove this
-/// test, and the mention of it at [`context`]. The fix has its own test in `tests/image_size.rs`.
-#[cfg(feature = "images")]
-#[test]
-fn known_bug_a_culled_image_keeps_the_height_of_its_loading_square() {
-  let ctx = Context::default();
-  let loader = std::sync::Arc::new(LateLoader::default());
-  ctx.add_image_loader(loader.clone());
-  // The label shows the image below 1000 points of space, as `calculate_size` measures it and as `show` shows it.
-  let heights = |id: &str, screen_height: f32| {
-    let mut heights = (0.0, 0.0);
-    frame(&ctx, vec2(480.0, screen_height), |ui| {
-      ui.add_space(1000.0);
-      let label = MarkdownLabel::new(Id::NULL.with(id), "![An image](late://image.png)");
-      heights = (label.calculate_size(ui).y, label.show(ui).response.rect.height());
-    });
-    heights
-  };
-  // The image starts to load on a screen that shows it, and finishes when it is below the screen.
-  let loading = heights("label", 2000.0);
-  assert_eq!(loading, (24.0, 24.0), "the image loads");
-  loader.ready.store(true, std::sync::atomic::Ordering::Relaxed);
-  let culled = heights("label", 800.0);
-  assert_eq!(heights("new label", 800.0), (72.0, 72.0), "a new label shows the loaded image");
-  assert_eq!(culled, loading, "the bug is fixed by `thomas/culled-image-load`: the culled image is {culled:?} high");
 }
 
 /// A name for a snapshot file: the title in lowercase, with `_` between its words.

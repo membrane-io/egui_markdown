@@ -316,9 +316,8 @@ fn try_cull_block(
   let Some(size) = cached_block_size(ui, block_sz_id, revision, index, ui.available_width(), block_hash) else {
     return false;
   };
-  // The test for the view takes the whole available width. A block narrower than that, such as the spinner of an
-  // image that loads, can be out of a view that scrolls sideways while the space after it is in the view, and
-  // a culled image would never see its texture load.
+  // The test for the view takes the whole available width. A block narrower than that, such as an image, can be out
+  // of a view that scrolls sideways while the space after it is in the view.
   let est_rect = Rect::from_min_size(ui.available_rect_before_wrap().min, Vec2::new(ui.available_width(), size.y));
   if ui.is_rect_visible(est_rect) {
     return false;
@@ -356,6 +355,13 @@ fn cache_block_size(
       BlockSize { generation: revision.generation, frame_key, block_hash, width, block_width, height },
     )
   });
+}
+
+/// Drop the cached size of a block whose size can still change, such as a block with an image that loads, so that
+/// the label does not cull it. The label shows the block on each frame, and the image takes its size when it
+/// loads, also outside the view. The block is culled again once its size holds.
+fn forget_block_size(ui: &mut Ui, block_sz_id: Id) {
+  ui.data_mut(|d| d.remove::<BlockSize>(block_sz_id));
 }
 
 /// What the layout does with a token that is wider than the available width.
@@ -747,9 +753,8 @@ impl<'a> MarkdownLabel<'a> {
   /// right or justifies it, an image or a table narrower than the available width can measure wider than it
   /// shows, up to the available width.
   ///
-  /// The measure culls each block whose size it knows, so it does not see an image that loads after the
-  /// label first showed it. With a `show` on each frame, the measure takes the size of the loaded image a
-  /// frame after `show` shows it. Without a `show`, it keeps the size of the image while it loaded.
+  /// The measure culls each block whose size it knows. A block with an image that loads has no known size, so
+  /// the measure, like `show`, takes the size of the image when it loads, also without a `show`.
   pub fn calculate_size(&self, ui: &mut Ui) -> Vec2 {
     let measure_id = self.id.with("calculate_size");
     let mut out = Rendered::new();
@@ -986,7 +991,7 @@ impl<'a> MarkdownLabel<'a> {
             continue;
           }
           let before = ui.available_rect_before_wrap().min;
-          let (rect, link_clicked) = table::show_table(
+          let (rect, link_clicked, image_loading) = table::show_table(
             ui,
             self.id.with(("table", i)),
             data,
@@ -998,7 +1003,11 @@ impl<'a> MarkdownLabel<'a> {
           );
           out.add(rect);
           out.link_clicked |= link_clicked;
-          cache_block_size(ui, block_sz_id, revision, i, || hash_block(&tokens[i], style, font), before, rect);
+          if image_loading {
+            forget_block_size(ui, block_sz_id);
+          } else {
+            cache_block_size(ui, block_sz_id, revision, i, || hash_block(&tokens[i], style, font), before, rect);
+          }
           i += 1;
           text_start = i;
           after_block(&mut i, &mut text_start, end, ui);
@@ -1062,12 +1071,14 @@ impl<'a> MarkdownLabel<'a> {
           }
           let before = ui.available_rect_before_wrap().min;
           let load = crate::image::image_load(self.link_handler, url);
+          let mut loading = false;
           let rect = if load == ImageLoad::Load {
             // An image without a size shows at the size of its texture, as in a browser, and a smaller square while it
             // loads. An image that fails to load shows its alt text.
             let max_width = ui.available_width();
             let image = if width.is_some() || height.is_some() || !crate::image::failed_to_load(ui, url, max_width) {
-              let size = crate::image::image_size(ui, url, *width, *height, max_width);
+              let size;
+              (size, loading) = crate::image::image_size(ui, url, *width, *height, max_width);
               crate::image::sized_image(ui, url, alt, size)
             } else {
               crate::image::failed_image(ui, url, alt, max_width)
@@ -1092,7 +1103,11 @@ impl<'a> MarkdownLabel<'a> {
             self.image_link(ui, out, font, alt, url, title.as_deref(), link.as_deref())
           };
           out.add(rect);
-          cache_block_size(ui, block_sz_id, revision, i, || hash_block(&tokens[i], style, font), before, rect);
+          if loading {
+            forget_block_size(ui, block_sz_id);
+          } else {
+            cache_block_size(ui, block_sz_id, revision, i, || hash_block(&tokens[i], style, font), before, rect);
+          }
           i += 1;
           text_start = i;
           after_block(&mut i, &mut text_start, end, ui);
