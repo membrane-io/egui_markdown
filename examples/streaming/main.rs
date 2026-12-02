@@ -9,7 +9,7 @@
 
 use eframe::egui;
 use egui_markdown::MarkdownLabel;
-use fade::fade_in_newest;
+use fade::{fade_in_newest, FADE_CHARS};
 
 mod fade;
 
@@ -31,7 +31,10 @@ fn main() -> eframe::Result {
     let chars = ((now - start_time) * CHARS_PER_SECOND) as usize;
     let end = REPLY.char_indices().nth(chars).map_or(REPLY.len(), |(i, _)| i);
     let streaming = end < REPLY.len();
-    if streaming {
+    // The fade goes on after the last character, until that character shows in full.
+    let ahead = chars.saturating_sub(REPLY.chars().count());
+    let fading = ahead < FADE_CHARS;
+    if fading {
       ui.request_repaint();
     }
 
@@ -48,7 +51,7 @@ fn main() -> eframe::Result {
       egui::ScrollArea::vertical().stick_to_bottom(true).show(ui, |ui| {
         MarkdownLabel::new(ui.make_persistent_id("reply"), &REPLY[..end])
           .heal(streaming)
-          .map_job(streaming.then_some(fade_in_newest))
+          .map_job(fading.then_some(|_: &egui::Context, job| fade_in_newest(job, ahead)))
           .show(ui);
       });
     });

@@ -1,12 +1,15 @@
 //! The fade of the newest characters. `tests/streaming_fade.rs` includes this file too.
 
 use egui::text::{ByteIndex, LayoutJob, LayoutSection, TextFormat};
-use egui::{Color32, Context, Margin};
+use egui::{Color32, Margin};
 
 /// The number of characters that fade in.
 pub const FADE_CHARS: usize = 40;
 
-/// Fade in the last `FADE_CHARS` characters of the job: the newest word is almost transparent.
+/// Fade in the newest `FADE_CHARS` characters of the job: the newest word is almost transparent.
+///
+/// `ahead` is the number of characters that the stream has sent past the end of the text: 0 while the text
+/// streams, and more after the last character, so that the fade finishes instead of stopping at once.
 ///
 /// The fade changes only colors, so that each glyph stays where the job without the fade puts it:
 /// - A section with no text stays: it holds the indent of a list item in its `leading_space`.
@@ -14,10 +17,16 @@ pub const FADE_CHARS: usize = 40;
 ///   word would drop the kerning between the two characters at the split.
 /// - A section with a background, as inline code has, stays whole. Each piece of a split section would take
 ///   the left and right margin of the background in the layout, and paint its own corners and stroke.
-pub fn fade_in_newest(_ctx: &Context, mut job: LayoutJob) -> LayoutJob {
-  let len = job.text.len();
-  let fade_start = job.text.char_indices().rev().nth(FADE_CHARS).map_or(0, |(i, _)| i);
-  let alpha = |at: usize| 1.0 - at.saturating_sub(fade_start) as f32 / (len - fade_start) as f32;
+pub fn fade_in_newest(mut job: LayoutJob, ahead: usize) -> LayoutJob {
+  // The index of the next character of the stream, and of the first character that fades.
+  let next = job.text.chars().count() + ahead;
+  let first = next.saturating_sub(FADE_CHARS);
+  let Some((fade_start, _)) = job.text.char_indices().nth(first) else { return job };
+  // The alpha of the character at byte `at` grows with the number of characters that came after it.
+  let alpha = |at: usize| {
+    let index = first + job.text[fade_start..at.max(fade_start)].chars().count();
+    (next - index) as f32 / FADE_CHARS as f32
+  };
   let mut sections = Vec::new();
   for mut section in std::mem::take(&mut job.sections) {
     let (start, end) = (section.byte_range.start.0, section.byte_range.end.0);

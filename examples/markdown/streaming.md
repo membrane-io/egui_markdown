@@ -24,4 +24,4 @@ A table shows as a table as soon as its header row is complete:
 
 1. The label keeps its caches under one id.
 2. So each new character costs only a little work.
-3. The newest characters fade in.
+3. The newest words fade in.

@@ -31,7 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   to its code while it streamed. ([#56])
 - The fade of the `streaming` example no longer moves the text. A list item showed at the left edge, and
   inline code was wider, until the text left the fade. The example fades in words instead of characters, so
-  that it keeps the kerning.
+  that it keeps the kerning, and the fade finishes after the last character instead of stopping at once.
 
 ## [0.2.0] - 2026-12-01
 

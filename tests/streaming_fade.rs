@@ -50,9 +50,9 @@ fn meshes(galley: &Galley) -> Vec<(Vec<Pos2>, Vec<u32>)> {
   galley.rows.iter().map(mesh).collect()
 }
 
-/// The galleys of the job of each prefix of `text` at `width`, without and with the fade, for each prefix where
-/// the label applies the map.
-fn galleys(text: &str, width: f32) -> Vec<(String, Arc<Galley>, Arc<Galley>)> {
+/// The galleys of the job of each prefix of `text` at `width`, without and with the fade `ahead` characters past
+/// the prefix, for each prefix where the label applies the map.
+fn galleys(text: &str, width: f32, ahead: usize) -> Vec<(String, Arc<Galley>, Arc<Galley>)> {
   let ctx = Context::default();
   let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(width, 2000.0));
   let out = RefCell::new(Vec::new());
@@ -63,7 +63,7 @@ fn galleys(text: &str, width: f32) -> Vec<(String, Arc<Galley>, Arc<Galley>)> {
       MarkdownLabel::new(Id::NULL.with("reply"), prefix)
         .heal(true)
         .map_job(Some(|ctx: &Context, job: LayoutJob| {
-          let faded = fade::fade_in_newest(ctx, job.clone());
+          let faded = fade::fade_in_newest(job.clone(), ahead);
           let plain = ctx.fonts_mut(|f| f.layout_job(job.clone()));
           let faded = ctx.fonts_mut(|f| f.layout_job(faded));
           out.borrow_mut().push((prefix.to_owned(), plain, faded));
@@ -78,7 +78,7 @@ fn galleys(text: &str, width: f32) -> Vec<(String, Arc<Galley>, Arc<Galley>)> {
 
 /// The fade of each prefix of `text` puts each glyph, row and background where the job without the fade does.
 fn assert_fade_moves_nothing(text: &str, width: f32) {
-  let galleys = galleys(text, width);
+  let galleys = galleys(text, width, 0);
   assert!(galleys.len() > text.len() / 2, "the label applies the map to most prefixes");
   for (prefix, plain, faded) in galleys {
     assert_eq!(glyphs(&faded), glyphs(&plain), "at width {width}, the glyphs of {prefix:?}");
@@ -109,12 +109,24 @@ fn the_fade_moves_no_glyph_and_no_background() {
   }
 }
 
+/// After the last character, the fade goes on for `FADE_CHARS` characters, and moves nothing either.
 #[test]
-fn the_fade_changes_the_color_of_the_newest_characters() {
-  let galleys = galleys(REPLY, 600.0);
-  let (_, plain, faded) = galleys.last().expect("the label applies the map");
+fn the_fade_after_the_last_character_moves_no_glyph() {
+  for (_, plain, faded) in galleys(REPLY, 600.0, fade::FADE_CHARS / 2) {
+    assert_eq!(glyphs(&faded), glyphs(&plain));
+    assert_eq!(meshes(&faded), meshes(&plain));
+  }
+}
+
+/// The newest character is almost transparent, and it shows in full `FADE_CHARS` characters later.
+#[test]
+fn the_fade_changes_the_color_of_the_newest_characters_until_it_ends() {
   let last_color = |galley: &Galley| galley.job.sections.last().map(|section| section.format.color);
-  assert_ne!(last_color(faded), last_color(plain));
+  for (ahead, faded) in [(0, true), (fade::FADE_CHARS / 2, true), (fade::FADE_CHARS, false)] {
+    let galleys = galleys(REPLY, 600.0, ahead);
+    let (_, plain, faded_galley) = galleys.last().expect("the label applies the map");
+    assert_eq!(last_color(faded_galley) != last_color(plain), faded, "{ahead} characters after the end");
+  }
 }
 
 /// A list with inline code, part way through its stream.
@@ -122,7 +134,10 @@ fn the_fade_changes_the_color_of_the_newest_characters() {
 fn snapshot_of_the_fade() {
   let text = "- One item with `inline code`.\n- Two items, and the second one has `co";
   let mut harness = Harness::builder().with_size([320.0, 200.0]).build_ui(|ui| {
-    MarkdownLabel::new(Id::NULL.with("reply"), text).heal(true).map_job(Some(fade::fade_in_newest)).show(ui);
+    MarkdownLabel::new(Id::NULL.with("reply"), text)
+      .heal(true)
+      .map_job(Some(|_: &Context, job| fade::fade_in_newest(job, 0)))
+      .show(ui);
   });
   harness.fit_contents();
   harness.snapshot("streaming_fade/list");
