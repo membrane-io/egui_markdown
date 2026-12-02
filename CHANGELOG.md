@@ -36,7 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   loads. The label asks for the image on each frame, and lays out the block once the image has loaded or failed.
   It laid out the block on each frame until the image loaded, which egui's HTTP loader gives up on after 30
   seconds: a frame with 500 tables below the view, each with an image that does not load, took 2.7 ms where it
-  now takes 0.16 ms. ([#NN])
+  now takes 0.16 ms. ([#65])
 
 ### Fixed
 
@@ -79,10 +79,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   frame a label that culled was shorter than one that culled nothing, by 12 points for the showcase, and
   `calculate_size` then measured the shorter height. The label now paints an inline widget in a child `Ui` that
   allocates no space, so the paragraph has the height of its text, in and out of the view. A
-  `LinkHandler::paint_inline_widget` that allocates space in its `Ui` no longer makes the label taller. ([#NN])
+  `LinkHandler::paint_inline_widget` that allocates space in its `Ui` no longer makes the label taller. ([#65])
 - An image that failed to load, which shows its alt text, took the available height of egui's default fit, so below
   the view in a scroll area it was 0 high, and its height depended on where it was. It now has the size of its
-  alt text in each place, as a loaded image has its own size. ([#NN])
+  alt text in each place, as a loaded image has its own size. ([#65])
 
 ## [0.2.0] - 2026-12-01
 
@@ -354,3 +354,4 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 [#62]: https://github.com/membrane-io/egui_markdown/pull/62
 [#63]: https://github.com/membrane-io/egui_markdown/pull/63
 [#64]: https://github.com/membrane-io/egui_markdown/pull/64
+[#65]: https://github.com/membrane-io/egui_markdown/pull/65
