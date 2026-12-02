@@ -32,6 +32,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   instead of stopping at once. ([#58])
 - An image without a size no longer stretches to fill the available width. It shows at its natural size, as in
   a browser, and shrinks only to the available width. ([#59])
+- `parse()` gives a `Token::Link` for each run of the text of a link with one style, so `[**bold** text](url)`
+  gives a token for `bold` and one for ` text`, each with its own `TokenStyle`, where it gave one token with the
+  text `bold text` and the style around the link. The `LinkHandler` still sees each link once, with its whole
+  text. ([#67])
 
 ### Fixed
 
@@ -89,7 +93,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The formatting in the text of a link, as in ``[**bold** and `code`](url)``, was lost, and the link showed as plain
   link text. Now each formatted run of the link keeps its style, as on GitHub: italic, strikethrough, inline code,
   and bold where the app registers a bold font. A hover on any run underlines the whole link, and a click on any
-  run opens it, with the text of the whole link. A link in a table cell still shows no formatting. ([#67])
+  run opens it, with the text of the whole link. A link that the `LinkHandler` takes over, as a widget or with
+  `layout_link`, reaches the handler once with its whole text, and shows without formatting. A link in a table
+  cell still shows no formatting. ([#67])
 
 ## [0.2.0] - 2026-12-01
 

@@ -132,61 +132,126 @@ pub fn append_link_to_job(
   link_color: Color32,
   link_handler: Option<&dyn LinkHandler>,
 ) -> LinkAppend {
-  if let Some(handler) = link_handler {
-    if handler.is_block_widget(href) {
-      return LinkAppend { is_block_widget: true, ..LinkAppend::default() };
-    }
-    if let Some(widget_size) = handler.inline_widget_size(href, font_id) {
-      let start_char = job.text.chars().count();
-      let before = job.sections.len();
-      let added = if handler.layout_link(ui, text, href, job, font_id, Color32::TRANSPARENT) {
-        let added = job.sections.len() - before;
-        for section in &mut job.sections[before..] {
-          section.format.line_height = Some(widget_size.y);
-        }
-        added
-      } else {
-        let format = TextFormat {
-          font_id: FontId::monospace(font_id.size),
-          color: Color32::TRANSPARENT,
-          line_height: Some(widget_size.y),
-          ..base_format.clone()
-        };
-        push_section(job, text, 0.0, format);
-        1
-      };
-      let end_char = job.text.chars().count();
-      return LinkAppend {
-        is_block_widget: false,
-        inline_widget_span: Some((start_char, end_char)),
-        sections_added: added,
-      };
-    }
-    let before = job.sections.len();
-    if handler.layout_link(ui, text, href, job, font_id, link_color) {
-      // A section with no line height gets the row height of the text around the link, or of its own font
-      // when that is taller, so that a row that holds only the link is as tall as a row of text.
-      if let Some(line_height) = base_format.line_height {
-        for section in &mut job.sections[before..] {
-          if section.format.line_height.is_none() {
-            section.format.line_height = Some(section_line_height(ui, &section.format.font_id, line_height));
-          }
-        }
-      }
-      return LinkAppend {
-        is_block_widget: false,
-        inline_widget_span: None,
-        sections_added: job.sections.len() - before,
-      };
-    }
-    let color = handler.link_style(href).and_then(|s| s.color).unwrap_or(link_color);
-    let format = TextFormat { font_id: font_id.clone(), color, ..base_format.clone() };
-    push_section(job, text, 0.0, format);
-    return LinkAppend { is_block_widget: false, inline_widget_span: None, sections_added: 1 };
+  append_handler_link(ui, job, text, href, font_id, base_format, link_color, link_handler)
+    .unwrap_or_else(|| append_plain_link(job, text, href, font_id, base_format, link_color, link_handler))
+}
+
+/// Append a link that the [`LinkHandler`] takes over: a block widget, an inline widget, or the sections of
+/// `layout_link`. `None`, with nothing appended, when there is no handler or it takes over none of these.
+#[allow(clippy::too_many_arguments)]
+fn append_handler_link(
+  ui: &Ui,
+  job: &mut LayoutJob,
+  text: &str,
+  href: &str,
+  font_id: &FontId,
+  base_format: &TextFormat,
+  link_color: Color32,
+  link_handler: Option<&dyn LinkHandler>,
+) -> Option<LinkAppend> {
+  let handler = link_handler?;
+  if handler.is_block_widget(href) {
+    return Some(LinkAppend { is_block_widget: true, ..LinkAppend::default() });
   }
-  let format = TextFormat { font_id: font_id.clone(), color: link_color, ..base_format.clone() };
+  if let Some(widget_size) = handler.inline_widget_size(href, font_id) {
+    let start_char = job.text.chars().count();
+    let before = job.sections.len();
+    let added = if handler.layout_link(ui, text, href, job, font_id, Color32::TRANSPARENT) {
+      let added = job.sections.len() - before;
+      for section in &mut job.sections[before..] {
+        section.format.line_height = Some(widget_size.y);
+      }
+      added
+    } else {
+      let format = TextFormat {
+        font_id: FontId::monospace(font_id.size),
+        color: Color32::TRANSPARENT,
+        line_height: Some(widget_size.y),
+        ..base_format.clone()
+      };
+      push_section(job, text, 0.0, format);
+      1
+    };
+    let end_char = job.text.chars().count();
+    return Some(LinkAppend {
+      is_block_widget: false,
+      inline_widget_span: Some((start_char, end_char)),
+      sections_added: added,
+    });
+  }
+  let before = job.sections.len();
+  if !handler.layout_link(ui, text, href, job, font_id, link_color) {
+    return None;
+  }
+  // A section with no line height gets the row height of the text around the link, or of its own font when that
+  // is taller, so that a row that holds only the link is as tall as a row of text.
+  if let Some(line_height) = base_format.line_height {
+    for section in &mut job.sections[before..] {
+      if section.format.line_height.is_none() {
+        section.format.line_height = Some(section_line_height(ui, &section.format.font_id, line_height));
+      }
+    }
+  }
+  Some(LinkAppend { is_block_widget: false, inline_widget_span: None, sections_added: job.sections.len() - before })
+}
+
+/// Append `text` of a link as one section, in the color of [`LinkHandler::link_style`], else `link_color`.
+fn append_plain_link(
+  job: &mut LayoutJob,
+  text: &str,
+  href: &str,
+  font_id: &FontId,
+  base_format: &TextFormat,
+  link_color: Color32,
+  link_handler: Option<&dyn LinkHandler>,
+) -> LinkAppend {
+  let color = link_handler.and_then(|handler| handler.link_style(href)).and_then(|s| s.color).unwrap_or(link_color);
+  let format = TextFormat { font_id: font_id.clone(), color, ..base_format.clone() };
   push_section(job, text, 0.0, format);
   LinkAppend { is_block_widget: false, inline_widget_span: None, sections_added: 1 }
+}
+/// The link tokens of the link that `tokens[index]` is a run of: the link tokens next to it with its href and its
+/// title. The parser gives a link with formatted text as a token for each run, as `[a **b**](url)` gives `a ` and
+/// `b`.
+pub(crate) fn link_runs(tokens: &[Token<'_>], index: usize) -> std::ops::RangeInclusive<usize> {
+  let same_link = |token: &Token<'_>| match (token, &tokens[index]) {
+    (Token::Link { href, title, .. }, Token::Link { href: target_href, title: target_title, .. }) => {
+      href == target_href && title == target_title
+    }
+    _ => false,
+  };
+  let first = (0..index).rev().take_while(|&at| same_link(&tokens[at])).last().unwrap_or(index);
+  let last = (index + 1..tokens.len()).take_while(|&at| same_link(&tokens[at])).last().unwrap_or(index);
+  first..=last
+}
+
+/// The text of the whole link of the runs `runs`.
+pub(crate) fn link_text<'t>(
+  tokens: &'t [Token<'_>],
+  runs: std::ops::RangeInclusive<usize>,
+) -> std::borrow::Cow<'t, str> {
+  if runs.start() == runs.end() {
+    std::borrow::Cow::Borrowed(tokens[*runs.start()].text())
+  } else {
+    std::borrow::Cow::Owned(tokens[runs].iter().map(Token::text).collect())
+  }
+}
+
+/// The style of the whole link of the runs `runs`: the style that all its runs have, which is the style around
+/// the link.
+fn link_runs_style(tokens: &[Token<'_>], runs: std::ops::RangeInclusive<usize>) -> crate::types::TokenStyle {
+  let mut styles = tokens[runs].iter().filter_map(|token| match token {
+    Token::Link { style, .. } => Some(style),
+    _ => None,
+  });
+  let mut common = styles.next().cloned().unwrap_or_default();
+  for style in styles {
+    common.bold &= style.bold;
+    common.italic &= style.italic;
+    common.strikethrough &= style.strikethrough;
+    common.inline_code &= style.inline_code;
+  }
+  common
 }
 
 /// Append `text` to `job` as a new section. `LayoutJob::append` merges the text into the last section when the
@@ -531,6 +596,8 @@ pub fn build_layout(
   let mut hr_positions: Vec<usize> = Vec::new();
   let mut task_boxes: Vec<(usize, bool, f32)> = Vec::new();
   let mut inline_widget_spans: Vec<(usize, usize, usize, FontId)> = Vec::new();
+  // The last token of the last link that the link handler took over, whose later runs add nothing.
+  let mut handled_link_through: Option<usize> = None;
   // The section of the last list marker, whose wrap indent applies to its item.
   let mut marker_section: Option<usize> = None;
 
@@ -660,10 +727,33 @@ pub fn build_layout(
         }
       }
       Token::Link { text, href, style, .. } => {
+        if handled_link_through.is_some_and(|last| token_index <= last) {
+          continue;
+        }
         // A link takes the size, weight and slant of the text around it, and keeps its own color.
-        let link_base = styled_format(&base_format, body_line_height, style, ui, bold_available, color, style_ref);
-        let link_font = link_base.font_id.clone();
-        let info = append_link_to_job(ui, &mut job, text, href, &link_font, &link_base, hyperlink_color, link_handler);
+        let format = |style: &crate::types::TokenStyle| {
+          styled_format(&base_format, body_line_height, style, ui, bold_available, color, style_ref)
+        };
+        // The parser gives a link a token for each styled run. The handler sees each link once, at its first run,
+        // with the text and the style of the whole link. When it takes the link over, the later runs add nothing.
+        let runs = link_runs(tokens, token_index);
+        let handled = (*runs.start() == token_index)
+          .then(|| {
+            let whole_style = link_runs_style(tokens, runs.clone());
+            let whole_base = format(&whole_style);
+            let whole_font = whole_base.font_id.clone();
+            let text = link_text(tokens, runs.clone());
+            append_handler_link(ui, &mut job, &text, href, &whole_font, &whole_base, hyperlink_color, link_handler)
+          })
+          .flatten();
+        if handled.is_some() {
+          handled_link_through = Some(*runs.end());
+        }
+        let info = handled.unwrap_or_else(|| {
+          let link_base = format(style);
+          let link_font = link_base.font_id.clone();
+          append_plain_link(&mut job, text, href, &link_font, &link_base, hyperlink_color, link_handler)
+        });
         if info.is_block_widget {
           segment_breaks.push(token_index);
         } else {

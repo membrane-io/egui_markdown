@@ -60,6 +60,11 @@ use std::ops::Range;
 ///   parts, and a click reaches [`Self::click`] once for each part, with the text of that part. A link that
 ///   the handler shows as a block widget or an inline widget is also shown once for each part, as one widget
 ///   for each part.
+/// - **Formatted link**: formatting in the text of a link, as in `[**bold** text](url)`, does not split it for
+///   the handler. The label calls [`Self::is_block_widget`], [`Self::inline_widget_size`] and
+///   [`Self::layout_link`] once for the link, with its whole text, `bold text`, and a click reaches
+///   [`Self::click`] with that text. When the handler takes the link over, the label shows the sections of the
+///   handler, without the formatting. Else each run shows in its own style.
 /// - **Cache**: the label caches its layout. [`Self::id`] is part of the cache key. A handler that changes how
 ///   it lays out a link, or which images it loads, changes its id.
 pub trait LinkHandler {
@@ -124,9 +129,9 @@ pub trait LinkHandler {
 
   /// Paint the widget of the link over the space that [`Self::inline_widget_size`] reserved.
   ///
-  /// The label calls this method after it places the galley, once for each link. `rows` holds one
-  /// [`InlineWidgetRow`] for each row that the space covers, from top to bottom. `font` is the font that
-  /// [`Self::layout_link`] received for the link.
+  /// The label calls this method after it places the galley, once for each link, with the whole text of the link,
+  /// also when the text has formatting. `rows` holds one [`InlineWidgetRow`] for each row that the space covers,
+  /// from top to bottom. `font` is the font that [`Self::layout_link`] received for the link.
   fn paint_inline_widget(&self, _ui: &mut Ui, _text: &str, _href: &str, _font: &FontId, _rows: &[InlineWidgetRow]) {}
 
   /// Return `true` to show the link as a widget with rows of its own, which [`Self::block_widget`] renders.

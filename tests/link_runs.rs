@@ -1,0 +1,104 @@
+//! A link with formatted text, such as `[**bold** plain](url)`, gives a token for each styled run. A link that the
+//! `LinkHandler` takes over, as a block widget, an inline widget or with `layout_link`, still reaches the handler
+//! once, with the text of the whole link.
+
+use std::cell::RefCell;
+
+use egui::text::LayoutJob;
+use egui::{pos2, vec2, Color32, Context, FontId, Id, RawInput, Rect, Response, TextFormat, Ui, Vec2};
+use egui_markdown::{InlineWidgetRow, LinkHandler, MarkdownLabel};
+
+/// A handler that records each call that shows a link, with its text. A `block:` link is a block widget, an
+/// `inline:` link an inline widget, and a `custom:` link has the sections of `layout_link`.
+#[derive(Default)]
+struct Recorder {
+  calls: RefCell<Vec<(&'static str, String)>>,
+}
+
+impl Recorder {
+  fn record(&self, method: &'static str, text: &str) {
+    self.calls.borrow_mut().push((method, text.to_owned()));
+  }
+}
+
+impl LinkHandler for Recorder {
+  fn layout_link(&self, _ui: &Ui, text: &str, href: &str, job: &mut LayoutJob, font: &FontId, color: Color32) -> bool {
+    self.record("layout_link", text);
+    if href.starts_with("custom:") || href.starts_with("inline:") {
+      job.append(text, 0.0, TextFormat::simple(font.clone(), color));
+      return true;
+    }
+    false
+  }
+
+  fn inline_widget_size(&self, href: &str, font: &FontId) -> Option<Vec2> {
+    href.starts_with("inline:").then(|| vec2(10.0, font.size))
+  }
+
+  fn paint_inline_widget(&self, _ui: &mut Ui, text: &str, _href: &str, _font: &FontId, _rows: &[InlineWidgetRow]) {
+    self.record("paint_inline_widget", text);
+  }
+
+  fn is_block_widget(&self, href: &str) -> bool {
+    href.starts_with("block:")
+  }
+
+  fn block_widget(&self, ui: &mut Ui, text: &str, _href: &str) -> Option<Response> {
+    self.record("block_widget", text);
+    Some(ui.label(text))
+  }
+}
+
+/// The calls of the handler in the first frame of a label of `md`, and the text that the label painted.
+fn calls(md: &str) -> (Vec<(&'static str, String)>, String) {
+  let ctx = Context::default();
+  let recorder = Recorder::default();
+  let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 400.0));
+  let mut output = ctx.run_ui(RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+    MarkdownLabel::new(Id::NULL.with("link_runs"), md).link_handler(&recorder).show(ui);
+  });
+  output.textures_delta.clear();
+  let mut painted = String::new();
+  let mut stack: Vec<egui::Shape> = output.shapes.into_iter().map(|s| s.shape).collect();
+  while let Some(shape) = stack.pop() {
+    match shape {
+      egui::Shape::Vec(inner) => stack.extend(inner),
+      egui::Shape::Text(text) => painted.push_str(text.galley.text()),
+      _ => {}
+    }
+  }
+  (recorder.calls.into_inner(), painted)
+}
+
+#[track_caller]
+fn assert_calls(md: &str, expected: &[(&'static str, &str)]) {
+  let (calls, _) = calls(md);
+  let expected: Vec<(&'static str, String)> = expected.iter().map(|(m, t)| (*m, (*t).to_owned())).collect();
+  assert_eq!(calls, expected, "the calls of the handler for {md:?}");
+}
+
+#[test]
+fn a_formatted_block_widget_link_is_one_block_widget() {
+  assert_calls("[**Bold** plain](block:x)", &[("block_widget", "Bold plain")]);
+}
+
+#[test]
+fn a_formatted_inline_widget_link_is_one_inline_widget() {
+  assert_calls(
+    "Before [**Bold** plain `code`](inline:x) after.",
+    &[("layout_link", "Bold plain code"), ("paint_inline_widget", "Bold plain code")],
+  );
+}
+
+#[test]
+fn a_formatted_link_with_the_sections_of_layout_link_is_laid_out_once() {
+  assert_calls("Before [**Bold** plain](custom:x) after.", &[("layout_link", "Bold plain")]);
+  let (_, painted) = calls("Before [**Bold** plain](custom:x) after.");
+  assert_eq!(painted.matches("Bold plain").count(), 1, "the link shows once: {painted:?}");
+}
+
+/// A plain link asks `layout_link` once, and then shows each run in its own style.
+#[test]
+fn a_formatted_plain_link_asks_layout_link_once() {
+  assert_calls("Before [**Bold** plain](https://example.com) after.", &[("layout_link", "Bold plain")]);
+}

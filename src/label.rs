@@ -17,7 +17,8 @@ use egui::epaint::text::ByteRangeExt as _;
 #[cfg(not(feature = "syntax_highlighting"))]
 use crate::layout::highlight_code;
 use crate::layout::{
-  body_line_height, build_layout, item_block_indent, needs_segmentation, section_for_char, CodeThemeArg, LayoutResult,
+  body_line_height, build_layout, item_block_indent, link_runs, link_text, needs_segmentation, section_for_char,
+  CodeThemeArg, LayoutResult,
 };
 #[cfg(feature = "syntax_highlighting")]
 use crate::layout::{scrolling_code_galley, StreamingCodeCache};
@@ -1120,15 +1121,17 @@ impl<'a> MarkdownLabel<'a> {
           text_start = i;
           after_block(&mut i, &mut text_start, end, ui);
         }
-        Token::Link { text, href, .. } if self.link_handler.is_some_and(|h| h.is_block_widget(href)) => {
+        Token::Link { href, .. } if self.link_handler.is_some_and(|h| h.is_block_widget(href)) => {
           let had_content = text_start < i;
           self.flush_text_range(ui, tokens, font, color, text_start, i, style, revision, out);
           before_block(had_content, ui);
+          // One widget for the whole link, with the text of all its runs.
+          let runs = link_runs(&tokens[..end], i);
           let handler = self.link_handler.unwrap();
-          if let Some(response) = handler.block_widget(ui, text, href) {
+          if let Some(response) = handler.block_widget(ui, &link_text(tokens, runs.clone()), href) {
             out.add(response.rect);
           }
-          i += 1;
+          i = runs.end() + 1;
           text_start = i;
           after_block(&mut i, &mut text_start, end, ui);
         }
@@ -1660,26 +1663,10 @@ impl<'a> MarkdownLabel<'a> {
     let token = token_index.and_then(|idx| tokens.get(idx));
 
     let (Some(token_index), Some(Token::Link { href, .. })) = (token_index, token) else { return false };
-    let text: String = tokens[link_runs(tokens, token_index)].iter().map(Token::text).collect();
+    let text = link_text(tokens, link_runs(tokens, token_index));
     crate::layout::open_link(ui, response, self.link_handler, &text, href);
     true
   }
-}
-
-/// The link tokens of the link that `tokens[index]` is a run of: the link tokens next to it with its href and its
-/// title. The parser gives a link with formatted text as a token for each run, as `[a **b**](url)` gives `a ` and
-/// `b`, so a hover or a click on a run reaches the whole link. Two links next to each other with the same href and
-/// title, as in `[a](url)[b](url)`, are one link too.
-fn link_runs(tokens: &[Token<'_>], index: usize) -> std::ops::RangeInclusive<usize> {
-  let same_link = |token: &Token<'_>| match (token, &tokens[index]) {
-    (Token::Link { href, title, .. }, Token::Link { href: target_href, title: target_title, .. }) => {
-      href == target_href && title == target_title
-    }
-    _ => false,
-  };
-  let first = (0..index).rev().take_while(|&at| same_link(&tokens[at])).last().unwrap_or(index);
-  let last = (index + 1..tokens.len()).take_while(|&at| same_link(&tokens[at])).last().unwrap_or(index);
-  first..=last
 }
 
 /// The start of the list markers right before the block `tokens[block]`, after `start`, when the last of them has
@@ -1803,17 +1790,19 @@ fn paint_inline_widgets(
   origin: Pos2,
 ) {
   for (start_char, end_char, token_index, font) in spans {
-    let (text, href) = match tokens.get(*token_index) {
-      Some(Token::Link { text, href, .. }) => (text.as_ref(), href.as_ref()),
+    // The widget shows the whole link, whose first run is the token of the widget.
+    let href = match tokens.get(*token_index) {
+      Some(Token::Link { href, .. }) => href.as_ref(),
       _ => continue,
     };
+    let text = link_text(tokens, link_runs(tokens, *token_index));
 
     let rows = inline_widget_rows(galley, origin, *start_char..*end_char);
     if rows.is_empty() {
       continue;
     }
     ui.push_id(token_index, |ui| {
-      handler.paint_inline_widget(ui, text, href, font, &rows);
+      handler.paint_inline_widget(ui, &text, href, font, &rows);
     });
   }
 }
