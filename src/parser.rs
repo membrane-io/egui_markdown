@@ -881,10 +881,14 @@ fn ensure_newline(tokens: &mut Vec<Token<'_>>) {
   }
 }
 
-/// Put a blank row before the row of the list markers at the end of `tokens`, when a single newline ends the row
-/// before them. The tokens of an item start with its marker, so the blank row comes before the item.
+/// Put a blank row before the row of the list markers and the task list box at the end of `tokens`, when a single
+/// newline ends the row before them. The tokens of an item start with its marker, so the blank row comes before
+/// the item.
 fn blank_row_before_markers(tokens: &mut Vec<Token<'_>>) {
-  let row_start = tokens.iter().rposition(|token| !token.is_list_marker()).map_or(0, |at| at + 1);
+  let row_start = tokens
+    .iter()
+    .rposition(|token| !matches!(token, Token::ListMarker { .. } | Token::TaskListMarker { .. }))
+    .map_or(0, |at| at + 1);
   let single_newline =
     row_start >= 1 && tokens[row_start - 1].is_newline() && (row_start < 2 || !tokens[row_start - 2].is_newline());
   if single_newline {
@@ -899,8 +903,12 @@ fn start_text_block(tokens: &mut Vec<Token<'_>>, item_depth: usize, list_depth: 
     && tokens.last().is_some_and(|token| matches!(token, Token::Text { style, .. } if style.heading.is_some()));
 
   let last = tokens.last();
-  if matches!(last, Some(Token::ListMarker { .. } | Token::TaskListMarker { .. } | Token::FootnoteDef { .. })) {
-    // The text of an item or of a footnote starts on the row of its marker or its label.
+  if in_list_item && matches!(last, Some(Token::ListMarker { .. } | Token::TaskListMarker { .. })) {
+    // The text of an item starts on the row of its marker. Only the items of a loose list start with a
+    // paragraph, and these have the space between two paragraphs above them, as on GitHub.
+    blank_row_before_markers(tokens);
+  } else if matches!(last, Some(Token::ListMarker { .. } | Token::TaskListMarker { .. } | Token::FootnoteDef { .. })) {
+    // The text of a footnote starts on the row of its label.
   } else if after_header_in_list {
     ensure_newline(tokens);
   } else if in_list_item {

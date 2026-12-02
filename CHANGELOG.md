@@ -84,6 +84,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   as on GitHub. ([#NN])
 - An ordered list with `)` delimiters, as in `1)`, showed `1.`. Now its markers keep the delimiter of the source.
   ([#NN])
+- A loose list, with a blank line between its items, showed its items as close as the items of a tight list. Now
+  each item of a loose list has the space between two paragraphs above it, as on GitHub. ([#NN])
 
 ## [0.2.0] - 2026-12-01
 

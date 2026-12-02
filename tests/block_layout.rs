@@ -237,3 +237,24 @@ fn a_code_block_on_the_marker_line_starts_on_the_row_of_the_bullet() {
     );
   }
 }
+
+/// The items of a loose list, with a blank line between them, have the space between two paragraphs between them,
+/// as on GitHub. The items of a tight list have none.
+#[test]
+fn the_items_of_a_loose_list_have_the_space_between_paragraphs() {
+  let gap = paragraph_gap();
+  let tight = paint("- One\n- Two\n", 400.0, false).gap("One", "Two");
+  assert!(tight.abs() < 0.5, "the items of a tight list are {tight} apart");
+  for (md, above, below) in [
+    ("- One\n\n- Two\n", "One", "Two"),
+    ("1. One\n\n2. Two\n", "One", "Two"),
+    ("- [ ] One\n\n- [x] Two\n", "One", "Two"),
+    ("- One\n\n  More of one.\n\n- Two\n", "More of one.", "Two"),
+    ("- Outer\n\n  - One\n\n  - Two\n", "One", "Two"),
+    ("- Outer\n\n  - One\n\n  - Two\n", "Outer", "One"),
+    ("> - One\n>\n> - Two\n", "One", "Two"),
+  ] {
+    let between = paint(md, 400.0, false).gap(above, below);
+    assert!((between - gap).abs() < 0.5, "{md:?}: {above:?} and {below:?} are {between} apart, two paragraphs {gap}");
+  }
+}
