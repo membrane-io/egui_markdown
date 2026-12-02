@@ -1601,15 +1601,15 @@ impl<'a> MarkdownLabel<'a> {
     if underline {
       let link_color = link_style.and_then(|style| style.color).unwrap_or(ui.visuals().hyperlink_color);
       let stroke = Stroke::new(1.0_f32, link_color);
-      // Underline each section of the link, because `layout_link` can append more than one.
-      let target_token = token_index.unwrap();
+      // Underline each section of each run of the link, because `layout_link` can append more than one.
+      let link = link_runs(tokens, token_index.unwrap());
       let mut sec_start_char = 0u32;
       for (sec_idx, &tok_idx) in section_to_token.iter().enumerate() {
         let section = &galley.job.sections[sec_idx];
         let sec_char_count = galley.job.text[section.byte_range.as_usize()].chars().count() as u32;
         let sec_end_char = sec_start_char + sec_char_count;
         let start_char = std::mem::replace(&mut sec_start_char, sec_end_char);
-        if tok_idx != target_token || sec_end_char <= start_char {
+        if !link.contains(&tok_idx) || sec_end_char <= start_char {
           continue;
         }
 
@@ -1659,10 +1659,27 @@ impl<'a> MarkdownLabel<'a> {
     let token_index = section_to_token.get(section_index as usize).copied();
     let token = token_index.and_then(|idx| tokens.get(idx));
 
-    let Some(Token::Link { text, href, .. }) = token else { return false };
-    crate::layout::open_link(ui, response, self.link_handler, text, href);
+    let (Some(token_index), Some(Token::Link { href, .. })) = (token_index, token) else { return false };
+    let text: String = tokens[link_runs(tokens, token_index)].iter().map(Token::text).collect();
+    crate::layout::open_link(ui, response, self.link_handler, &text, href);
     true
   }
+}
+
+/// The link tokens of the link that `tokens[index]` is a run of: the link tokens next to it with its href and its
+/// title. The parser gives a link with formatted text as a token for each run, as `[a **b**](url)` gives `a ` and
+/// `b`, so a hover or a click on a run reaches the whole link. Two links next to each other with the same href and
+/// title, as in `[a](url)[b](url)`, are one link too.
+fn link_runs(tokens: &[Token<'_>], index: usize) -> std::ops::RangeInclusive<usize> {
+  let same_link = |token: &Token<'_>| match (token, &tokens[index]) {
+    (Token::Link { href, title, .. }, Token::Link { href: target_href, title: target_title, .. }) => {
+      href == target_href && title == target_title
+    }
+    _ => false,
+  };
+  let first = (0..index).rev().take_while(|&at| same_link(&tokens[at])).last().unwrap_or(index);
+  let last = (index + 1..tokens.len()).take_while(|&at| same_link(&tokens[at])).last().unwrap_or(index);
+  first..=last
 }
 
 /// The start of the list markers right before the block `tokens[block]`, after `start`, when the last of them has

@@ -254,6 +254,37 @@ fn a_hover_and_a_click_on_each_row_of_a_wrapped_link_reach_the_link() {
   }
 }
 
+/// A link with formatted runs, bold text and inline code, is one link: a hover on any run underlines each run on
+/// each row of the link, and a click on any run opens the link.
+#[test]
+fn a_hover_and_a_click_on_each_run_of_a_formatted_link_reach_the_whole_link() {
+  let text = "A link that wraps: [this **link text** is long enough to wrap onto the next `row` of the \
+              label](https://example.com) and then plain text.";
+  let rows = glyph_rows(&Fixture::new(text).frame(Vec::new()).shapes, LINK_TEXT);
+  assert!(rows.len() >= 2, "the link wraps: {rows:?}");
+  for run in ["this", "link text", "row"] {
+    let center = glyph_rows(&Fixture::new(text).frame(Vec::new()).shapes, run)[0].center();
+    let result = hover_and_click(text, center);
+    assert!(result.link_clicked, "a click on {run:?} opens the link");
+    assert_eq!(result.urls, ["https://example.com"], "a click on {run:?}");
+    for row in &rows {
+      let on_row: Vec<_> = result
+        .underlines
+        .iter()
+        .filter(|[a, _]| row.baseline - 1.0 < a.y && a.y <= row.baseline + row.descent + 2.0)
+        .collect();
+      let left = on_row.iter().map(|[a, _]| a.x).fold(f32::INFINITY, f32::min);
+      let right = on_row.iter().map(|[_, b]| b.x).fold(f32::NEG_INFINITY, f32::max);
+      assert!(
+        (left - row.x.min).abs() < 0.5 && (right - row.x.max).abs() < 0.5,
+        "a hover on {run:?} underlines {left}..{right} of the row {:?} at {:?}",
+        row.text,
+        row.x
+      );
+    }
+  }
+}
+
 /// A click just before the link on each of its rows, on plain text or in the indent of a wrapped row, and just
 /// after the link on its last row, on plain text, does not open the link.
 #[test]

@@ -47,8 +47,9 @@ fn append_text<'s>(slot: &mut Option<CowStr<'s>>, text: CowStr<'s>) {
 struct OpenLink<'s> {
   href: CowStr<'s>,
   title: Option<CowStr<'s>>,
-  /// The style around the link. Each [`Token::Link`] of the link gets it, also the text after an image in a
-  /// style that starts in the link.
+  /// The style of the text of the link at the position of the parser: the style around the link, and the
+  /// emphasis, strong emphasis and strikethrough that are open in the link. Each [`Token::Link`] of the link gets
+  /// the style of its text.
   style: TokenStyle,
   /// The text of the link after its start, or after the last image or break in it.
   text: Option<CowStr<'s>>,
@@ -68,6 +69,21 @@ impl<'s> OpenLink<'s> {
       tokens.push(Token::Link { text, href: self.href.clone(), title: self.title.clone(), style: self.style.clone() });
       self.pushed = true;
     }
+  }
+
+  /// Change the style of the text of the link to `style`, at the start or the end of an emphasis in the link. The
+  /// text before gives a [`Token::Link`] in the style before.
+  fn restyle(&mut self, style: &TokenStyle, tokens: &mut Vec<Token<'s>>) {
+    self.push_text(tokens);
+    self.style = style.clone();
+  }
+
+  /// Push inline code in the link as a [`Token::Link`] in the style of code, after the text of the link before it.
+  fn push_code(&mut self, code: CowStr<'s>, tokens: &mut Vec<Token<'s>>) {
+    self.push_text(tokens);
+    let style = TokenStyle { inline_code: true, ..self.style.clone() };
+    tokens.push(Token::Link { text: code, href: self.href.clone(), title: self.title.clone(), style });
+    self.pushed = true;
   }
 
   /// The link of an image in the link. The caller pushes the text of the link before the image first.
@@ -93,6 +109,14 @@ impl<'s> OpenLink<'s> {
     } else {
       self.push_text(tokens);
     }
+  }
+}
+
+/// An emphasis that starts or ends in `link` changes the style of the text of the link after it to `style`, as on
+/// GitHub. The caller gives no link in the alt text of an image, where the style does not show.
+fn restyle_link<'s>(link: Option<&mut OpenLink<'s>>, style: &TokenStyle, tokens: &mut Vec<Token<'s>>) {
+  if let Some(link) = link {
+    link.restyle(style, tokens);
   }
 }
 
@@ -1170,7 +1194,7 @@ fn parse_into<'s>(s: &'s str, tokens: &mut Vec<Token<'s>>) {
         if image_depth > 0 {
           append_text(&mut image_alt, text);
         } else if let Some(link) = &mut link {
-          append_text(&mut link.text, text);
+          link.push_code(text, tokens);
         } else {
           // Inline code keeps the style around it, so code inside a heading has the size of the heading.
           let code_style = TokenStyle { inline_code: true, ..current_style.clone() };
@@ -1288,12 +1312,15 @@ fn parse_into<'s>(s: &'s str, tokens: &mut Vec<Token<'s>>) {
         }
         Tag::Emphasis => {
           current_style.italic = true;
+          restyle_link(link.as_mut().filter(|_| image_depth == 0), &current_style, tokens);
         }
         Tag::Strong => {
           current_style.bold = true;
+          restyle_link(link.as_mut().filter(|_| image_depth == 0), &current_style, tokens);
         }
         Tag::Strikethrough => {
           current_style.strikethrough = true;
+          restyle_link(link.as_mut().filter(|_| image_depth == 0), &current_style, tokens);
         }
         // CommonMark makes a link in the description of an image part of the alt text.
         Tag::Link { dest_url, title, .. } => {
@@ -1360,12 +1387,15 @@ fn parse_into<'s>(s: &'s str, tokens: &mut Vec<Token<'s>>) {
         }
         TagEnd::Emphasis => {
           current_style.italic = false;
+          restyle_link(link.as_mut().filter(|_| image_depth == 0), &current_style, tokens);
         }
         TagEnd::Strong => {
           current_style.bold = false;
+          restyle_link(link.as_mut().filter(|_| image_depth == 0), &current_style, tokens);
         }
         TagEnd::Strikethrough => {
           current_style.strikethrough = false;
+          restyle_link(link.as_mut().filter(|_| image_depth == 0), &current_style, tokens);
         }
         TagEnd::Link => {
           if image_depth == 0 {
@@ -2605,13 +2635,57 @@ mod tests {
       [("[**bold** and more](u)", "bold and more"), ("[a `b` c](u)", "a b c"), ("[two\nlines](u)", "two lines")]
     {
       let md = parse(input);
-      let links: Vec<_> = md.tokens.iter().filter(|t| matches!(t, Token::Link { .. })).collect();
-      assert_eq!(links.len(), 1, "{input:?}: {:?}", md.tokens);
-      assert_eq!(links[0].text(), expected, "{input:?}");
+      let text: String = md.tokens.iter().filter(|t| matches!(t, Token::Link { .. })).map(|t| t.text()).collect();
+      assert_eq!(text, expected, "{input:?}: {:?}", md.tokens);
     }
     let md = parse("| a |\n|---|\n| [x *y* z](u) |");
     let Some(Token::Table(data)) = md.tokens.first() else { panic!("expected a table") };
     assert_eq!(data.rows[0][0][0].text(), "x y z");
+  }
+
+  /// The runs of the links of `md`: the text of each run, and its bold, italic, strikethrough and inline code.
+  fn link_runs(md: &str) -> Vec<(String, [bool; 4])> {
+    let tokens = parse(md).tokens;
+    tokens
+      .iter()
+      .filter_map(|token| match token {
+        Token::Link { text, style, .. } => {
+          Some((text.to_string(), [style.bold, style.italic, style.strikethrough, style.inline_code]))
+        }
+        _ => None,
+      })
+      .collect()
+  }
+
+  /// The formatting in the text of a link gives a run of the link for each style, as on GitHub. Each run keeps the
+  /// style around the link too.
+  #[test]
+  fn link_text_keeps_the_style_of_each_run() {
+    const PLAIN: [bool; 4] = [false; 4];
+    let run = |text: &str, style: [bool; 4]| (text.to_owned(), style);
+    assert_eq!(
+      link_runs("[**bold**, *italic*, ~~struck~~ and `code` in a link](u)"),
+      [
+        run("bold", [true, false, false, false]),
+        run(", ", PLAIN),
+        run("italic", [false, true, false, false]),
+        run(", ", PLAIN),
+        run("struck", [false, false, true, false]),
+        run(" and ", PLAIN),
+        run("code", [false, false, false, true]),
+        run(" in a link", PLAIN),
+      ]
+    );
+    assert_eq!(
+      link_runs("*[a **b** `c`](u)*"),
+      [
+        run("a ", [false, true, false, false]),
+        run("b", [true, true, false, false]),
+        run(" ", [false, true, false, false]),
+        run("c", [false, true, false, true])
+      ]
+    );
+    assert_eq!(link_runs("[plain](u)"), [run("plain", PLAIN)]);
   }
 
   #[test]
@@ -2660,11 +2734,13 @@ mod tests {
     );
   }
 
-  /// Each link token around an image keeps the style around the link, as a link without an image does. A
-  /// style inside the link does not change the style of a part.
+  /// Each link token around an image keeps the style of its text, as a link without an image does: the style
+  /// around the link, and a style inside the link.
   #[test]
-  fn the_text_around_an_image_in_a_link_keeps_the_style_around_the_link() {
-    for (text, bold) in [("[**bold ![a](u) x**](t)", false), ("**[bold ![a](u) x](t)**", true)] {
+  fn the_text_around_an_image_in_a_link_keeps_its_style() {
+    for (text, bold) in
+      [("[**bold ![a](u) x**](t)", true), ("**[bold ![a](u) x](t)**", true), ("[bold ![a](u) x](t)", false)]
+    {
       let md = parse(text);
       let styles: Vec<_> = md
         .tokens

@@ -86,6 +86,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ([#NN])
 - A loose list, with a blank line between its items, showed its items as close as the items of a tight list. Now
   each item of a loose list has the space between two paragraphs above it, as on GitHub. ([#NN])
+- The formatting in the text of a link, as in ``[**bold** and `code`](url)``, was lost, and the link showed as plain
+  link text. Now each formatted run of the link keeps its style, as on GitHub: italic, strikethrough, inline code,
+  and bold where the app registers a bold font. A hover on any run underlines the whole link, and a click on any
+  run opens it, with the text of the whole link. A link in a table cell still shows no formatting. ([#NN])
 
 ## [0.2.0] - 2026-12-01
 
