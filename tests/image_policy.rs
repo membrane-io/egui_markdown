@@ -23,8 +23,8 @@ fn cell(content: &str) -> String {
 }
 
 /// Each place where an image URL that is not in a link reaches a label: in a paragraph, in the text, in a table
-/// cell, as an `<img>` tag with and without a size, with no alt text, and below the screen, where the label culls
-/// the block after the first frame.
+/// cell, next to a link in a table cell, as an `<img>` tag with and without a size, with no alt text, and below the
+/// screen, where the label culls the block after the first frame.
 fn unlinked_texts(url: &str) -> Vec<String> {
   let image = format!("![alt]({url})");
   let tag = format!(r#"<img src="{url}" alt="alt">"#);
@@ -38,6 +38,7 @@ fn unlinked_texts(url: &str) -> Vec<String> {
     sized_tag.clone(),
     cell(&image),
     cell(&format!("a {image} b")),
+    cell(&format!("{image} and [lnk]({SITE})")),
     cell(&format!("![]({url})")),
     cell(&tag),
     cell(&sized_tag),
@@ -484,7 +485,8 @@ fn hover_and_click(text: &str, handler: &dyn LinkHandler, interactable: bool) ->
 }
 
 /// With `ImageLoad::Text`, no handler method but `load_image` sees the URL of an image, in the text, in a table
-/// cell, in a culled block, after hover and clicks, and when the label is not interactable.
+/// cell, next to a link in a table cell, in a culled block, after hover and clicks, and when the label is not
+/// interactable. A click opens no URL but the href of a link next to the image.
 #[cfg(feature = "images")]
 #[test]
 fn text_passes_the_url_to_no_other_method() {
@@ -492,8 +494,11 @@ fn text_passes_the_url_to_no_other_method() {
     for interactable in [true, false] {
       let handler = Recording::new(ImageLoad::Text);
       let opened = hover_and_click(&text, &handler, interactable);
-      assert!(handler.calls.borrow().is_empty(), "{text:?}, {interactable}: {:?}", handler.calls.borrow());
-      assert!(opened.is_empty(), "{text:?}, {interactable}: {opened:?}");
+      let calls = handler.calls.borrow();
+      assert!(calls.iter().all(|(_, href)| href == SITE), "{text:?}, {interactable}: {calls:?}");
+      let clicks = handler.clicks.borrow();
+      assert!(clicks.iter().all(|click| *click == ("lnk".to_owned(), SITE.to_owned())), "{text:?}: {clicks:?}");
+      assert!(opened.iter().all(|url| url == SITE), "{text:?}, {interactable}: {opened:?}");
       assert!(handler.asked.borrow().contains(&REMOTE.to_owned()), "{text:?}");
     }
   }
