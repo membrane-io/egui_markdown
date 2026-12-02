@@ -35,7 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A streamed reply with a footnote, a link reference definition, or a line that starts with `<` no longer makes
   each later frame parse the whole text. The incremental parse now starts again after an HTML block once the
   block ends, and after a definition once no later text uses its label. On a reply of 16 KB with a footnote near its start,
-  a frame took 154 µs on average to heal and parse, and now takes 5 µs, as without the footnote. ([#NN])
+  a frame took 154 µs on average to heal and parse, and now takes 5 µs, as without the footnote. ([#66])
 
 ### Fixed
 
@@ -76,11 +76,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and culls it again after. ([#64])
 - Heal did not find a fence in a quote, as in `` > ```rust ``. While the reply streamed, the code block went away
   when its fence arrived, and each line of its code showed a backtick at its end. Heal now follows quotes, nested
-  quotes and list items in quotes, and closes the fence with the quote markers of its opening line. ([#NN])
+  quotes and list items in quotes, and closes the fence with the quote markers of its opening line. ([#66])
 - The language of a code block was its whole info string, so a fence such as `` ```rust ignore `` or
   `` ```rust,ignore `` had no syntax colors, and `MarkdownLabel::code_block_buttons` got `rust ignore` as the
   language. The language is now the first word of the info string, as on GitHub, up to a space or a comma, as in
-  rustdoc. ([#NN])
+  rustdoc. ([#66])
 
 ## [0.2.0] - 2026-12-01
 
@@ -352,3 +352,4 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 [#62]: https://github.com/membrane-io/egui_markdown/pull/62
 [#63]: https://github.com/membrane-io/egui_markdown/pull/63
 [#64]: https://github.com/membrane-io/egui_markdown/pull/64
+[#66]: https://github.com/membrane-io/egui_markdown/pull/66
