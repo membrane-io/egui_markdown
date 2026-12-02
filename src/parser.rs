@@ -2833,7 +2833,15 @@ End [![z ![n](u7) w](u5)](t5).
       LIST_ITEM_FENCES.to_string(),
     ];
     for entry in std::fs::read_dir(root.join("examples/markdown")).unwrap() {
-      docs.push(std::fs::read_to_string(entry.unwrap().path()).unwrap());
+      let path = entry.unwrap().path();
+      let mut text = std::fs::read_to_string(&path).unwrap();
+      // The showcase streams only up to its section on links. From there each prefix holds a link reference
+      // definition, a footnote definition or a line that starts with `<`, so `last_resume_point` gives up and
+      // every prefix is parsed whole, which tests nothing incremental and takes most of the time of the test.
+      if path.file_name().is_some_and(|name| name == "showcase.md") {
+        text.truncate(text.find("\n## 6. Links\n").expect("the showcase has a section on links"));
+      }
+      docs.push(text);
     }
     for entry in std::fs::read_dir(root.join("tests/fixtures")).unwrap() {
       let path = entry.unwrap().path();
