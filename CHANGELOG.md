@@ -41,6 +41,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `MarkdownStyle::block_spacing` and the y of `Spacing::item_spacing`, as a scrolling one does, so with a larger
   `block_spacing` the space grows by more than 1 point: with a `block_spacing` of 40, a code block is 44 points
   from text, where it was 11. ([#61])
+- A link from `LinkHandler::layout_link` with no `line_height` had the row height of its font, so a row that
+  held only that link was shorter than a row of text. It now gets the row height of the text around it. In the
+  middle of a paragraph, that link now sits on the baseline of the text around it, where it was 1 point lower.
+  egui centers the link in that row height, so its `valign` no longer applies when its `line_height` is `None`.
+  ([#60])
 
 ## [0.2.0] - 2026-12-01
 
@@ -306,4 +311,5 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 [#56]: https://github.com/membrane-io/egui_markdown/pull/56
 [#57]: https://github.com/membrane-io/egui_markdown/pull/57
 [#58]: https://github.com/membrane-io/egui_markdown/pull/58
+[#60]: https://github.com/membrane-io/egui_markdown/pull/60
 [#61]: https://github.com/membrane-io/egui_markdown/pull/61
