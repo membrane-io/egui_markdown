@@ -259,7 +259,7 @@ fn hash_code_block_context(
 
 /// The measured size of a block, and the keys it is valid for.
 #[derive(Clone, Copy)]
-struct BlockHeight {
+struct BlockSize {
   /// The parse generation and the frame key when the block was last measured or culled. While
   /// [`Revision::unchanged`] holds, the block is the same, and the label skips `block_hash`.
   generation: u64,
@@ -284,7 +284,7 @@ fn cached_block_size(
   width: f32,
   block_hash: impl FnOnce() -> u64,
 ) -> Option<Vec2> {
-  let cached = ui.data(|d| d.get_temp::<BlockHeight>(block_sz_id))?;
+  let cached = ui.data(|d| d.get_temp::<BlockSize>(block_sz_id))?;
   let valid = cached.width == width
     && (revision.unchanged(cached.generation, cached.frame_key, index + 1)
       || (cached.frame_key == revision.frame_key && cached.block_hash == block_hash()));
@@ -292,7 +292,7 @@ fn cached_block_size(
     return None;
   }
   if cached.generation != revision.generation {
-    ui.data_mut(|d| d.insert_temp(block_sz_id, BlockHeight { generation: revision.generation, ..cached }));
+    ui.data_mut(|d| d.insert_temp(block_sz_id, BlockSize { generation: revision.generation, ..cached }));
   }
   Some(Vec2::new(cached.block_width, cached.height))
 }
@@ -326,7 +326,7 @@ fn try_cull_block(
 }
 
 /// Cache the size of the block at token `index`, which starts at `before` and shows in `rect`.
-fn cache_block_height(
+fn cache_block_size(
   ui: &mut Ui,
   block_sz_id: Id,
   revision: Revision,
@@ -337,7 +337,7 @@ fn cache_block_height(
 ) {
   let height = ui.min_rect().bottom() - before.y;
   let block_width = (rect.right() - before.x).max(0.0);
-  let cached = ui.data(|d| d.get_temp::<BlockHeight>(block_sz_id));
+  let cached = ui.data(|d| d.get_temp::<BlockSize>(block_sz_id));
   let block_hash = match cached {
     Some(cached) if revision.unchanged(cached.generation, cached.frame_key, index + 1) => cached.block_hash,
     _ => block_hash(),
@@ -347,7 +347,7 @@ fn cache_block_height(
   ui.data_mut(|d| {
     d.insert_temp(
       block_sz_id,
-      BlockHeight { generation: revision.generation, frame_key, block_hash, width, block_width, height },
+      BlockSize { generation: revision.generation, frame_key, block_hash, width, block_width, height },
     )
   });
 }
@@ -958,7 +958,7 @@ impl<'a> MarkdownLabel<'a> {
           );
           out.add(rect);
           out.link_clicked |= link_clicked;
-          cache_block_height(ui, block_sz_id, revision, i, || hash_block(&tokens[i], style, font), before, rect);
+          cache_block_size(ui, block_sz_id, revision, i, || hash_block(&tokens[i], style, font), before, rect);
           i += 1;
           text_start = i;
           after_block(&mut i, &mut text_start, end, ui);
@@ -1004,7 +1004,7 @@ impl<'a> MarkdownLabel<'a> {
             show(ui)
           };
           out.add(rect);
-          cache_block_height(ui, block_sz_id, revision, i, || hash_block(&tokens[i], style, font), before, rect);
+          cache_block_size(ui, block_sz_id, revision, i, || hash_block(&tokens[i], style, font), before, rect);
           i += 1;
           text_start = i;
           after_block(&mut i, &mut text_start, end, ui);
@@ -1052,7 +1052,7 @@ impl<'a> MarkdownLabel<'a> {
             self.image_link(ui, out, font, alt, url, title.as_deref(), link.as_deref())
           };
           out.add(rect);
-          cache_block_height(ui, block_sz_id, revision, i, || hash_block(&tokens[i], style, font), before, rect);
+          cache_block_size(ui, block_sz_id, revision, i, || hash_block(&tokens[i], style, font), before, rect);
           i += 1;
           text_start = i;
           after_block(&mut i, &mut text_start, end, ui);
@@ -1949,16 +1949,16 @@ mod tests {
     }
   }
 
-  /// A block's cached height stays valid while text elsewhere in the document changes, as it does on
+  /// A block's cached size stays valid while text elsewhere in the document changes, as it does on
   /// every delta of a streamed reply, so the block stays culled. A change to the block itself drops it.
   #[test]
-  fn a_block_height_outlives_changes_elsewhere_in_the_document() {
+  fn a_block_size_outlives_changes_elsewhere_in_the_document() {
     let mut checked = false;
     egui::__run_test_ui(|ui| {
       let id = Id::NULL.with("block");
       let revision = |generation, kept_from| Revision { generation, kept_from, frame_key: 7 };
       let block =
-        BlockHeight { generation: 1, frame_key: 7, block_hash: 10, width: 300.0, block_width: 120.0, height: 42.0 };
+        BlockSize { generation: 1, frame_key: 7, block_hash: 10, width: 300.0, block_width: 120.0, height: 42.0 };
       ui.data_mut(|d| d.insert_temp(id, block));
       let no_hash = || panic!("the revision vouches for the block");
 
