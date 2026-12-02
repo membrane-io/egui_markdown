@@ -1,6 +1,7 @@
 # Code blocks
 
-Each code block has a **Copy** button and the name of its language.
+Each code block has a **Copy** button and the name of its language. With **Show the buttons on hover**, they
+show only while the pointer is over the code block.
 
 ```rust
 fn main() {
@@ -12,7 +13,7 @@ fn main() {
 
 ```toml
 [dependencies]
-egui_markdown = "0.1"
+egui_markdown = "0.2"
 ```
 
 A long line scrolls when the code blocks scroll, and wraps when they do not:
