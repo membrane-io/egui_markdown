@@ -109,6 +109,15 @@ fn substr<'s>(s: &CowStr<'s>, range: Range<usize>) -> CowStr<'s> {
   }
 }
 
+/// The language of a fence with the info string `info`: its first word, as on GitHub, which a comma also ends, as in
+/// the `rust,ignore` of rustdoc. The words after it, such as `ignore` or `title="main.rs"`, are attributes. `None`
+/// when the info string starts with neither.
+fn code_language<'s>(info: &CowStr<'s>) -> Option<CowStr<'s>> {
+  let start = info.len() - info.trim_start().len();
+  let len = info[start..].find(|c: char| c.is_whitespace() || c == ',').unwrap_or(info.len() - start);
+  (len > 0).then(|| substr(info, start..start + len))
+}
+
 /// Append the tokens of the raw HTML `html` to `tokens`.
 ///
 /// An `<img>` tag with a `src` gives a [`Token::Image`], and a `<br>` tag gives a [`Token::Newline`]. When
@@ -1223,13 +1232,7 @@ fn parse_into<'s>(s: &'s str, tokens: &mut Vec<Token<'s>>) {
           }
 
           current_code_language = match code_block_kind {
-            pulldown_cmark::CodeBlockKind::Fenced(lang) => {
-              if lang.is_empty() {
-                None
-              } else {
-                Some(lang)
-              }
-            }
+            pulldown_cmark::CodeBlockKind::Fenced(info) => code_language(&info),
             pulldown_cmark::CodeBlockKind::Indented => None,
           };
           in_code_block = true;
@@ -1936,6 +1939,25 @@ mod tests {
         _ => None,
       })
       .collect()
+  }
+
+  /// The language of a code block is the first word of its info string, as on GitHub, and a comma also ends it, as
+  /// in the `rust,ignore` of rustdoc. The words after it are attributes, not a language.
+  #[test]
+  fn the_language_of_a_code_block_is_the_first_word_of_its_info_string() {
+    let language = |md: &str| code_blocks(md).into_iter().map(|(_, language)| language).collect::<Vec<_>>();
+    let rust = vec![Some("rust".to_owned())];
+    assert_eq!(language("```rust\nx\n```"), rust);
+    assert_eq!(language("```rust ignore\nx\n```"), rust);
+    assert_eq!(language("```rust,ignore\nx\n```"), rust);
+    assert_eq!(language("```rust, ignore\nx\n```"), rust);
+    assert_eq!(language("```  rust  title=\"a b\"\nx\n```"), rust);
+    assert_eq!(language("~~~rust\tignore\nx\n~~~"), rust);
+    assert_eq!(language("```rust ignore\n```"), rust);
+    assert_eq!(language("- ```rust ignore\n  x\n  ```"), rust);
+    assert_eq!(language("```c++ x\nx\n```"), vec![Some("c++".to_owned())]);
+    assert_eq!(language("```\nx\n```"), vec![None]);
+    assert_eq!(language("```,ignore\nx\n```"), vec![None]);
   }
 
   /// pulldown-cmark gives no text for a fence with no lines, so the end of the block gives its token.

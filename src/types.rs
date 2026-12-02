@@ -20,7 +20,8 @@ pub enum Token<'s> {
   CodeBlock {
     /// The code content.
     text: CowStr<'s>,
-    /// The language hint, such as `"rust"`, when the fence gives one.
+    /// The language hint, such as `"rust"`, when the fence gives one: the first word of the info string of the
+    /// fence, up to a space or a comma, so `rust ignore` and `rust,ignore` give `"rust"`.
     language: Option<CowStr<'s>>,
   },
   /// A link, with its text, its URL and an optional title.

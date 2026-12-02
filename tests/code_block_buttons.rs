@@ -59,3 +59,25 @@ fn buttons_on_hover_fade_in_only_while_the_pointer_is_over_the_code_block() {
     assert_eq!(buttons(scroll, true, Some(ON_CODE)), (1, 1.0), "scroll: {scroll}");
   }
 }
+
+/// The buttons get the language of the code block, the first word of its info string, and not the attributes after
+/// it.
+#[test]
+fn buttons_get_the_first_word_of_the_info_string_as_the_language() {
+  let ctx = Context::default();
+  let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 300.0));
+  for scroll in [false, true] {
+    let languages = std::cell::RefCell::new(Vec::new());
+    let button_fn = |_: &mut Ui, _: &str, language: &str| languages.borrow_mut().push(language.to_owned());
+    let text = "```rust ignore\nlet x = 1;\n```\n\n```rust,no_run\nlet y = 2;\n```\n\n```\nz\n```";
+    let mut output = ctx.run_ui(RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+      let mut child = ui.new_child(UiBuilder::new().max_rect(screen));
+      MarkdownLabel::new(Id::NULL.with(("languages", scroll)), text)
+        .scroll_code_blocks(scroll)
+        .code_block_buttons(&button_fn)
+        .show(&mut child);
+    });
+    output.textures_delta.clear();
+    assert_eq!(*languages.borrow(), ["rust", "rust", ""], "scroll: {scroll}");
+  }
+}

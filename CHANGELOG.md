@@ -73,6 +73,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Heal did not find a fence in a quote, as in `` > ```rust ``. While the reply streamed, the code block went away
   when its fence arrived, and each line of its code showed a backtick at its end. Heal now follows quotes, nested
   quotes and list items in quotes, and closes the fence with the quote markers of its opening line. ([#NN])
+- The language of a code block was its whole info string, so a fence such as `` ```rust ignore `` or
+  `` ```rust,ignore `` had no syntax colors, and `MarkdownLabel::code_block_buttons` got `rust ignore` as the
+  language. The language is now the first word of the info string, as on GitHub, up to a space or a comma, as in
+  rustdoc. ([#NN])
 
 ## [0.2.0] - 2026-12-01
 
