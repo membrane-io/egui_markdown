@@ -368,7 +368,7 @@ fn render_text_run(ui: &mut Ui, tokens: &[Token<'_>], style: &CellStyle, is_head
           style.inline_code_style,
         );
         let mut job = LayoutJob::default();
-        job.append(image_link_text(alt, url), 0.0, format);
+        job.append(crate::image::image_link_text(alt, url, None), 0.0, format);
         ui.label(job);
       }
       Token::Image { alt, url, title, link, .. } => {
@@ -376,7 +376,7 @@ fn render_text_run(ui: &mut Ui, tokens: &[Token<'_>], style: &CellStyle, is_head
           crate::image::image_link_target(url, title.as_deref(), link.as_deref(), style.link_handler);
         link_clicked |= render_link_in_ui(
           ui,
-          image_link_text(alt, url),
+          crate::image::image_link_text(alt, url, link.as_deref()),
           href,
           title,
           &link_font,
@@ -405,16 +405,6 @@ fn render_text_run(ui: &mut Ui, tokens: &[Token<'_>], style: &CellStyle, is_head
     }
   }
   link_clicked
-}
-
-/// The text that stands for an image that the label does not load, as a link or as plain text: the alt text, or
-/// the URL when the image has no alt text.
-fn image_link_text<'a>(alt: &'a str, url: &'a str) -> &'a str {
-  if alt.is_empty() {
-    url
-  } else {
-    alt
-  }
 }
 
 /// The font and the color of a link in a table cell. A link in the header is bold: it uses the `"bold"` font
@@ -523,7 +513,7 @@ fn tokens_to_layout_job(
           ui,
           inline_code_style,
         );
-        job.append(image_link_text(alt, url), 0.0, format);
+        job.append(crate::image::image_link_text(alt, url, None), 0.0, format);
       }
       Token::Image { alt, url, title, link, .. } => {
         let (link_font, link_color) = link_font_and_color(font_id, hyperlink_color, strong_color, has_bold, is_header);
@@ -532,7 +522,7 @@ fn tokens_to_layout_job(
         append_link_to_job(
           ui,
           &mut job,
-          image_link_text(alt, url),
+          crate::image::image_link_text(alt, url, link.as_deref()),
           href,
           &link_font,
           &base_format,

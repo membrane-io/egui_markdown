@@ -54,7 +54,8 @@ use std::ops::Range;
 ///   [`Self::link_style`], [`Self::layout_link`] and the widgets. In the text, the label shows a plain
 ///   [`egui::Ui::link`] that uses only [`Self::hover_text`] and [`Self::click`] of the handler. A linked image
 ///   that [`Self::load_image`] does not load, with [`ImageLoad::Link`] or [`ImageLoad::Text`], shows as it
-///   does without the feature.
+///   does without the feature, except that an image with no alt text shows the href of the link as its text,
+///   not the URL of the image.
 /// - **Split link**: a break or an image in the text of a link, as in `[a<br>b](url)`, splits the link into
 ///   parts, and a click reaches [`Self::click`] once for each part, with the text of that part. A link that
 ///   the handler shows as a block widget or an inline widget is also shown once for each part, as one widget
@@ -144,7 +145,8 @@ pub trait LinkHandler {
   /// while a reply streams: [`crate::heal`] gives `![alt](https://ex` an empty URL until the URL is complete.
   /// Without the `images` feature, the label loads no image and does not call this method.
   ///
-  /// An image that the label does not load shows its alt text, or its URL when the alt text is empty:
+  /// An image that the label does not load shows its alt text. When the alt text is empty, an image that is not
+  /// in a link shows its URL:
   ///
   /// - [`ImageLoad::Link`] shows it as a link to `url`, as without the `images` feature. A click calls
   ///   [`Self::click`] with `url`, and when that returns `false`, the label opens `url`, so the user can still
@@ -156,7 +158,9 @@ pub trait LinkHandler {
   /// The trait docs list the methods that see `url` for each answer. An image in a link, such as
   /// `[![alt](url)](https://site)`, that the label does not load is part of the link around it, for both
   /// answers: it shows as a link to the href of that link, with the handler, as any link does. That href is
-  /// a link of the text, which the label shows as a link anyway, and not the URL of the image.
+  /// a link of the text, which the label shows as a link anyway, and not the URL of the image. When the alt text
+  /// is empty, the link shows that href as its text, so that the handler does not see `url` as the text of the
+  /// link.
   ///
   /// The label asks each frame, and a few times each frame for an image in a table cell, so the method must
   /// be cheap. The label caches the layout of the text with the answers of this method. For one [`Self::id`],
@@ -231,7 +235,8 @@ pub struct LinkStyle {
 /// What a label does with an image, from [`LinkHandler::load_image`].
 ///
 /// An image that the label does not load shows its alt text, or its URL when the alt text is empty. An image
-/// in a link that the label does not load is part of the link, for [`Self::Link`] and [`Self::Text`].
+/// in a link that the label does not load is part of the link, for [`Self::Link`] and [`Self::Text`]: it shows
+/// its alt text, or the href of the link when the alt text is empty.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ImageLoad {
   /// Load the image and show it.

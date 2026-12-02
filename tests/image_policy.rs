@@ -12,6 +12,9 @@ use std::sync::{Arc, Mutex};
 
 const REMOTE: &str = "https://img.example/a.png";
 
+/// The site of a link, around an image or next to it.
+const SITE: &str = "https://site.example";
+
 const ANSWERS: [ImageLoad; 3] = [ImageLoad::Load, ImageLoad::Link, ImageLoad::Text];
 
 /// A table with one header cell and one body cell that holds `content`.
@@ -42,9 +45,6 @@ fn unlinked_texts(url: &str) -> Vec<String> {
     format!("{below}{}", cell(&image)),
   ]
 }
-
-/// The site of the link around an image.
-const SITE: &str = "https://site.example";
 
 /// Each place where an image URL in a link reaches a label.
 fn linked_texts(url: &str) -> Vec<String> {
@@ -396,7 +396,8 @@ fn click(
 }
 
 /// `ImageLoad::Link` shows an image as a link with its alt text, or with its URL when the alt text is empty, as
-/// before. A click calls the handler with the URL of the image, and opens it. An image in a link links to the link.
+/// before. A click calls the handler with the URL of the image, and opens it. An image in a link links to the link,
+/// and shows the href of the link when the alt text is empty.
 #[cfg(feature = "images")]
 #[test]
 fn link_shows_a_link_to_the_image() {
@@ -408,6 +409,8 @@ fn link_shows_a_link_to_the_image() {
     (cell(&format!(r#"<img src="{REMOTE}" alt="alt" width="20">"#)), on_cell, "alt", REMOTE),
     (format!("[![alt]({REMOTE})]({SITE})"), on_first_row, "alt", SITE),
     (cell(&format!("[![alt]({REMOTE})]({SITE})")), on_cell, "alt", SITE),
+    (format!("[![]({REMOTE})]({SITE})"), on_first_row, SITE, SITE),
+    (cell(&format!("[![]({REMOTE})]({SITE})")), on_cell, SITE, SITE),
   ] {
     for button in CLICKS {
       let handler = Recording::new(ImageLoad::Link);
@@ -715,4 +718,232 @@ fn a_streamed_image_loads_only_with_load() {
     label(&healed, Some(&handler)).show(ui);
   });
   assert!(handler.asked.borrow().iter().any(String::is_empty), "{healed:?}: {:?}", handler.asked.borrow());
+}
+
+/// How a [`TextRecording`] shows a link.
+#[cfg(feature = "images")]
+#[derive(Clone, Copy, Debug)]
+enum Widget {
+  None,
+  Inline,
+  Block,
+}
+
+/// A handler that gives `answer` for each image, and shows each link as `widget`. It records the text and the href
+/// of each call of its other methods.
+#[cfg(feature = "images")]
+struct TextRecording {
+  answer: ImageLoad,
+  widget: Widget,
+  asked: RefCell<Vec<String>>,
+  calls: RefCell<Vec<String>>,
+}
+
+#[cfg(feature = "images")]
+impl TextRecording {
+  fn new(answer: ImageLoad, widget: Widget) -> Self {
+    Self { answer, widget, asked: RefCell::default(), calls: RefCell::default() }
+  }
+
+  fn record(&self, method: &str, text: &str, href: &str) {
+    self.calls.borrow_mut().push(format!("{method}({text:?}, {href:?})"));
+  }
+}
+
+#[cfg(feature = "images")]
+impl LinkHandler for TextRecording {
+  fn link_style(&self, href: &str) -> Option<egui_markdown::LinkStyle> {
+    self.record("link_style", "", href);
+    None
+  }
+
+  fn hover_text(&self, href: &str) -> Option<String> {
+    self.record("hover_text", "", href);
+    None
+  }
+
+  fn click(&self, text: &str, href: &str, _ui: &mut egui::Ui) -> bool {
+    self.record("click", text, href);
+    false
+  }
+
+  fn layout_link(
+    &self,
+    _ui: &egui::Ui,
+    text: &str,
+    href: &str,
+    _job: &mut egui::text::LayoutJob,
+    _font: &egui::FontId,
+    _color: Color32,
+  ) -> bool {
+    self.record("layout_link", text, href);
+    false
+  }
+
+  fn inline_widget_size(&self, href: &str, _font: &egui::FontId) -> Option<egui::Vec2> {
+    self.record("inline_widget_size", "", href);
+    matches!(self.widget, Widget::Inline).then_some(vec2(20.0, 12.0))
+  }
+
+  fn paint_inline_widget(
+    &self,
+    _ui: &mut egui::Ui,
+    text: &str,
+    href: &str,
+    _font: &egui::FontId,
+    _rows: &[egui_markdown::InlineWidgetRow],
+  ) {
+    self.record("paint_inline_widget", text, href);
+  }
+
+  fn is_block_widget(&self, href: &str) -> bool {
+    self.record("is_block_widget", "", href);
+    matches!(self.widget, Widget::Block)
+  }
+
+  fn block_widget(&self, _ui: &mut egui::Ui, text: &str, href: &str) -> Option<egui::Response> {
+    self.record("block_widget", text, href);
+    None
+  }
+
+  fn load_image(&self, url: &str) -> ImageLoad {
+    self.asked.borrow_mut().push(url.to_owned());
+    self.answer
+  }
+}
+
+/// What a user and a screen reader can get from a label.
+#[cfg(feature = "images")]
+#[derive(Default)]
+struct Seen {
+  painted: Vec<String>,
+  opened: Vec<String>,
+  copied: Vec<String>,
+  access: String,
+}
+
+/// Show `text` in a selectable label with `handler`, move the pointer over it, click on it with each button, select
+/// all of it and copy the selection. Return what the label painted, opened and copied, and its accessibility tree.
+#[cfg(feature = "images")]
+fn exercise(text: &str, handler: &dyn LinkHandler, interactable: bool) -> Seen {
+  let (ctx, _) = recording_context();
+  ctx.enable_accesskit();
+  let mut seen = Seen::default();
+  let mut time = 0.0;
+  let mut show = |events: Vec<Event>, seen: &mut Seen| {
+    time += 0.1;
+    let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(600.0, 400.0));
+    let mut rect = Rect::NOTHING;
+    let input = RawInput { screen_rect: Some(screen), events, time: Some(time), ..Default::default() };
+    let mut output = ctx.run_ui(input, |ui| {
+      let mut child = ui.new_child(UiBuilder::new().max_rect(screen));
+      let label = MarkdownLabel::new(Id::NULL.with("image_policy"), text).hug_content(true);
+      rect = label.interactable(interactable).link_handler(handler).show(&mut child).response.rect;
+    });
+    output.textures_delta.clear();
+    for clipped in &output.shapes {
+      if let egui::Shape::Text(shape) = &clipped.shape {
+        seen.painted.push(shape.galley.text().to_owned());
+      }
+    }
+    if let Some(update) = &output.platform_output.accesskit_update {
+      seen.access.push_str(&format!("{update:?}"));
+    }
+    for command in output.platform_output.commands {
+      match command {
+        OutputCommand::OpenUrl(open) => seen.opened.push(open.url),
+        OutputCommand::CopyText(copied) => seen.copied.push(copied),
+        _ => {}
+      }
+    }
+    rect
+  };
+  let mut rect = Rect::NOTHING;
+  for _ in 0..3 {
+    rect = show(Vec::new(), &mut seen);
+  }
+  let mut points = Vec::new();
+  let mut y = rect.top() + 2.0;
+  while y < rect.bottom() {
+    let mut x = rect.left() + 3.0;
+    while x < rect.right() {
+      points.push(pos2(x, y));
+      x += 15.0;
+    }
+    y += 5.0;
+  }
+  for (i, &pos) in points.iter().enumerate() {
+    show(vec![Event::PointerMoved(pos)], &mut seen);
+    if i % 2 == 1 {
+      continue;
+    }
+    for (button, modifiers) in CLICKS {
+      let event = |pressed| Event::PointerButton { pos, button, pressed, modifiers };
+      show(vec![event(true)], &mut seen);
+      show(vec![event(false)], &mut seen);
+    }
+  }
+  let (from, to) = (rect.left_top() + vec2(1.0, 1.0), rect.right_bottom() - vec2(1.0, 1.0));
+  let press =
+    |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+  show(vec![Event::PointerMoved(from), press(from, true)], &mut seen);
+  show(vec![Event::PointerMoved(to)], &mut seen);
+  show(vec![press(to, false)], &mut seen);
+  show(vec![Event::Copy], &mut seen);
+  seen
+}
+
+/// An image with no alt text in a link, that the label does not load, shows the href of the link as its text, as
+/// a link to that href. Its URL reaches no method of the handler but `load_image`, as text or as href, also when
+/// the handler shows the link as a widget. The label does not paint the URL, a screen reader does not read it, and
+/// a copy of the text does not hold it.
+#[cfg(feature = "images")]
+#[test]
+fn an_image_in_a_link_with_no_alt_text_does_not_show_its_url() {
+  let linked = format!("[![]({REMOTE})]({SITE})");
+  let mut wrong = Vec::new();
+  for answer in [ImageLoad::Link, ImageLoad::Text] {
+    for text in [linked.clone(), format!("Before {linked} after."), cell(&linked), cell(&format!("a {linked} b"))] {
+      for widget in [Widget::None, Widget::Inline, Widget::Block] {
+        for interactable in [true, false] {
+          let handler = TextRecording::new(answer, widget);
+          let seen = exercise(&text, &handler, interactable);
+          let case = format!("{answer:?}, {text:?}, {widget:?}, interactable {interactable}");
+          let calls = handler.calls.borrow();
+          if let Some(call) = calls.iter().find(|call| call.contains(REMOTE)) {
+            wrong.push(format!("{case}: {call}"));
+          }
+          if let Some(painted) = seen.painted.iter().find(|painted| painted.contains(REMOTE)) {
+            wrong.push(format!("{case}: painted {painted:?}"));
+          }
+          if seen.access.contains(REMOTE) {
+            wrong.push(format!("{case}: in the accessibility tree"));
+          }
+          if let Some(copied) = seen.copied.iter().find(|copied| copied.contains(REMOTE)) {
+            wrong.push(format!("{case}: copied {copied:?}"));
+          }
+          if let Some(opened) = seen.opened.iter().find(|opened| opened.as_str() != SITE) {
+            wrong.push(format!("{case}: opened {opened:?}"));
+          }
+          if matches!(widget, Widget::None) {
+            if !seen.painted.iter().any(|painted| painted.contains(SITE)) {
+              let mut painted = seen.painted.clone();
+              painted.sort_unstable();
+              painted.dedup();
+              wrong.push(format!("{case}: the href is not painted: {painted:?}"));
+            }
+            let mut clicks: Vec<_> = calls.iter().filter(|call| call.starts_with("click(")).collect();
+            clicks.dedup();
+            if interactable && clicks != [&format!("click({SITE:?}, {SITE:?})")] {
+              wrong.push(format!("{case}: clicks {clicks:?}"));
+            }
+          }
+          if !handler.asked.borrow().contains(&REMOTE.to_owned()) {
+            wrong.push(format!("{case}: load_image never saw the URL"));
+          }
+        }
+      }
+    }
+  }
+  assert!(wrong.is_empty(), "{wrong:#?}");
 }

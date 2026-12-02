@@ -1129,8 +1129,8 @@ impl<'a> MarkdownLabel<'a> {
     self.flush_text_range(ui, tokens, font, color, text_start, end, style, revision, out);
   }
 
-  /// Show an image that the label does not load as a link with its alt text, or with its URL when the alt text
-  /// is empty. The link goes where [`crate::image::image_link_target`] says.
+  /// Show an image that the label does not load as a link with the text of [`crate::image::image_link_text`]. The
+  /// link goes where [`crate::image::image_link_target`] says.
   #[allow(clippy::too_many_arguments)]
   fn image_link(
     &self,
@@ -1142,7 +1142,7 @@ impl<'a> MarkdownLabel<'a> {
     title: Option<&str>,
     link: Option<&crate::types::ImageLink<'_>>,
   ) {
-    let text = if alt.is_empty() { url } else { alt };
+    let text = crate::image::image_link_text(alt, url, link);
     let rich_text = egui::RichText::new(text).font(font.clone());
     if self.interactable {
       let (href, title, handler) = crate::image::image_link_target(url, title, link, self.link_handler);
@@ -1167,7 +1167,7 @@ impl<'a> MarkdownLabel<'a> {
   /// Show an image that the label does not load, for [`ImageLoad::Text`], as plain text: its alt text, or its URL
   /// when the alt text is empty. The text has no hover and no click, and does not reach the link handler.
   fn image_text(&self, ui: &mut Ui, out: &mut Rendered, font: &FontId, color: Color32, alt: &str, url: &str) {
-    let text = if alt.is_empty() { url } else { alt };
+    let text = crate::image::image_link_text(alt, url, None);
     let label = egui::Label::new(egui::RichText::new(text).font(font.clone()).color(color));
     out.add(ui.add(label.sense(Sense::hover()).selectable(false)).rect);
   }

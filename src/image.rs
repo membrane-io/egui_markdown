@@ -103,6 +103,23 @@ pub(crate) fn image_link_target<'a>(
   }
 }
 
+/// The text that stands for an image that the label does not load, as a link or as plain text: the alt text, or
+/// the URL when the image has no alt text.
+///
+/// With the `images` feature, an image in a link with no alt text shows the href of the link instead, as a
+/// screen reader names a loaded image in a link. The image is part of the link, so the text reaches the link
+/// handler, and no method but [`LinkHandler::load_image`] may see the URL of the image. Without the feature, the
+/// label does not ask [`LinkHandler::load_image`], and the image shows its URL, as before.
+pub(crate) fn image_link_text<'a>(alt: &'a str, url: &'a str, link: Option<&'a ImageLink<'_>>) -> &'a str {
+  if !alt.is_empty() {
+    alt
+  } else if let Some(link) = link.filter(|_| cfg!(feature = "images")) {
+    &link.href
+  } else {
+    url
+  }
+}
+
 /// The image at `url` at exactly `size`, with a spinner while it loads. `size` comes from
 /// [`image_size`], so it already has the aspect ratio that the image must show at.
 pub(crate) fn sized_image<'a>(url: &'a str, alt: &str, size: Vec2) -> egui::Image<'a> {
