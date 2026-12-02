@@ -90,6 +90,10 @@ pub trait LinkHandler {
   /// colored text. The label maps each section that the handler appends to the link, so that hover and click
   /// work on all of them. `font` is the font of the text around the link, and `color` is the link color.
   ///
+  /// A section with no [`egui::TextFormat::line_height`] gets the row height of the text around the link, or
+  /// the row height of its own font when that is taller, so that a row that holds only the link is as tall as
+  /// a row of text. A section with a line height keeps it.
+  ///
   /// For an inline widget, the label calls this method with [`Color32::TRANSPARENT`] as `color`. The
   /// sections that the handler appends set the width of the widget, and they must use that color so that
   /// the widget hides them.

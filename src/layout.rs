@@ -158,6 +158,15 @@ pub fn append_link_to_job(
     }
     let before = job.sections.len();
     if handler.layout_link(ui, text, href, job, font_id, link_color) {
+      // A section with no line height gets the row height of the text around the link, or of its own font
+      // when that is taller, so that a row that holds only the link is as tall as a row of text.
+      if let Some(line_height) = base_format.line_height {
+        for section in &mut job.sections[before..] {
+          if section.format.line_height.is_none() {
+            section.format.line_height = Some(section_line_height(ui, &section.format.font_id, line_height));
+          }
+        }
+      }
       return LinkAppend {
         is_block_widget: false,
         inline_widget_span: None,

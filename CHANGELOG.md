@@ -23,6 +23,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   list item with a closing fence in the item, so the fence shows one box. ([#56])
 - Heal did not find a fence that starts on the line of a list marker, as in `` - ```bash ``, and added a backtick
   to its code while it streamed. ([#56])
+- A link from `LinkHandler::layout_link` with no `line_height` had the row height of its font, so a row that
+  held only that link was shorter than a row of text. It now gets the row height of the text around it.
 
 ## [0.2.0] - 2026-12-01
 
