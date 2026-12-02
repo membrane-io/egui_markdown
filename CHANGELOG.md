@@ -30,6 +30,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   item showed at the left edge, and inline code was wider, until the text left the fade. The example fades in
   words instead of characters, so that it keeps the kerning, and the fade finishes after the last character
   instead of stopping at once. ([#58])
+- An image without a size no longer stretches to fill the available width. It shows at its natural size, as in
+  a browser, and shrinks only to the available width. ([#59])
 
 ### Fixed
 
@@ -51,6 +53,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   middle of a paragraph, that link now sits on the baseline of the text around it, where it was 1 point lower.
   egui centers the link in that row height, so its `valign` no longer applies when its `line_height` is `None`.
   ([#60])
+- An image without a size shrank to the height of the view in a scroll area, so its size depended on where it
+  was. The height of the view no longer bounds it. ([#59])
+- From the second frame on, `calculate_size` measured an image or a table narrower than the available width, and
+  the text of a label that does not hug its content, as wide as the available width, so a button or a chip sized
+  from it was too wide. In a label that hugs its content, an image or a table outside the view also took the
+  available width. Now each takes the width that it shows at. ([#59])
 
 ## [0.2.0] - 2026-12-01
 
@@ -316,6 +324,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 [#56]: https://github.com/membrane-io/egui_markdown/pull/56
 [#57]: https://github.com/membrane-io/egui_markdown/pull/57
 [#58]: https://github.com/membrane-io/egui_markdown/pull/58
+[#59]: https://github.com/membrane-io/egui_markdown/pull/59
 [#60]: https://github.com/membrane-io/egui_markdown/pull/60
 [#61]: https://github.com/membrane-io/egui_markdown/pull/61
 [#62]: https://github.com/membrane-io/egui_markdown/pull/62

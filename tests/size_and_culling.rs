@@ -192,3 +192,68 @@ fn a_culled_empty_code_block_keeps_its_height() {
   }
   assert_eq!(all[0], all[1]);
 }
+
+/// The size that `show` gives the label of `md` with the id `id` on a 600 by 400 screen, and the size that
+/// `calculate_size` measures there, on each of three frames.
+fn sizes_by_frame(ctx: &Context, id: Id, md: &str, hug_content: bool) -> Vec<(Vec2, Vec2)> {
+  let mut frames = Vec::new();
+  for _ in 0..3 {
+    let (mut shown, mut measured) = (Vec2::ZERO, Vec2::ZERO);
+    frame(ctx, vec2(600.0, 400.0), |ui| {
+      let label = MarkdownLabel::new(id, md).hug_content(hug_content);
+      measured = label.calculate_size(ui);
+      shown = label.show(ui).response.rect.size();
+    });
+    frames.push((shown, measured));
+  }
+  frames
+}
+
+/// `calculate_size` measures the size that `show` gives a label that hugs its content, on each frame, also for a
+/// table narrower than the available width. On a later frame, the measure culls a block whose size it knows, and
+/// the block still counts at its own width, not at the available width.
+///
+/// `calculate_size` measures the width of the content also for a label that does not hug its content. That label
+/// shows its text as wide as the available width, but a table at its own width.
+#[test]
+fn calculate_size_measures_the_width_of_a_narrow_table() {
+  let ctx = Context::default();
+  // Each text, and whether it has a paragraph.
+  let texts =
+    [("| a | b |\n|---|---|\n| 1 | 2 |", false), ("Intro.\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\nOutro.", true)];
+  for (md, has_paragraph) in texts {
+    let id = |hug_content: bool| Id::NULL.with(("narrow_table", md, hug_content));
+    let hugging = sizes_by_frame(&ctx, id(true), md, true);
+    assert!(hugging[0].0.x < 600.0, "{md:?}: {:?}", hugging[0]);
+    let not_hugging = sizes_by_frame(&ctx, id(false), md, false);
+    for (hug_content, frames) in [(true, &hugging), (false, &not_hugging)] {
+      for (frame, ((shown, measured), (shown_hugging, _))) in frames.iter().zip(&hugging).enumerate() {
+        let context = format!("{md:?}, hug_content {hug_content}, frame {frame}");
+        assert_eq!(measured, shown_hugging, "{context}: measured, shown when it hugs its content");
+        let expected = if hug_content || !has_paragraph { *shown_hugging } else { vec2(600.0, shown_hugging.y) };
+        assert_eq!(*shown, expected, "{context}: shown");
+      }
+    }
+  }
+}
+
+/// `show` sizes the text of a label that does not hug its content to the available width, and `calculate_size`
+/// sizes it to the text. Each keeps its own size of the text, so a label that starts to hug its content, or stops,
+/// under one id measures and shows as a label with a new id does. The blockquote puts the text on the segmented
+/// path, which keeps the size of each range of text.
+#[test]
+fn a_label_that_starts_to_hug_its_content_measures_and_shows_the_width_of_its_text() {
+  let md = "Fix it.\n\n> And then fix the next thing.";
+  let ctx = Context::default();
+  let fresh = sizes_by_frame(&ctx, Id::NULL.with("fresh"), md, true)[0].0;
+  assert!(fresh.x < 600.0, "{fresh:?}");
+  let id = Id::NULL.with("hug_key");
+  for hug_content in [false, true, false] {
+    for (frame, (shown, measured)) in sizes_by_frame(&ctx, id, md, hug_content).into_iter().enumerate() {
+      let context = format!("hug_content {hug_content}, frame {frame}");
+      assert_eq!(measured, fresh, "{context}: measured");
+      let expected = if hug_content { fresh } else { vec2(600.0, fresh.y) };
+      assert_eq!(shown, expected, "{context}: shown");
+    }
+  }
+}

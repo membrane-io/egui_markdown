@@ -307,7 +307,7 @@ fn render_cell(ui: &mut Ui, tokens: &[Token<'_>], style: &CellStyle, is_header: 
         match part {
           CellPart::Text(run) => link_clicked |= render_text_run(ui, run, style, is_header),
           CellPart::Image { url, alt, title, link } => {
-            let image = crate::image::sized_image(url, alt, *size);
+            let image = crate::image::sized_image(ui, url, alt, *size);
             link_clicked |=
               crate::image::add_image(ui, image, alt, *title, *link, style.link_handler, style.interactable).1;
           }
