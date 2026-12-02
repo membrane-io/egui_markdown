@@ -72,24 +72,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and culls it again after. ([#64])
 - An HTML block, which shows as written, had no space above it, and its first line joined the row of the paragraph
   before it. Now it is a block of its own, with the space of a paragraph above and below it, as on GitHub.
-  ([#NN])
+  ([#67])
 - The paragraphs of a footnote ran together on one row. Now each one starts a row, with the space between two
-  paragraphs above it. ([#NN])
-- The rows that a task list item wraps onto started under its box, not under its text. ([#NN])
+  paragraphs above it. ([#67])
+- The rows that a task list item wraps onto started under its box, not under its text. ([#67])
 - A quote in a list item had its bar at the left edge of the list, and its text and its code blocks at the x of the
   item text past the bar. Now the quote starts at the x of the item text, as on GitHub, and a list or a code block
-  in it lays out from the edge of the quote. ([#NN])
+  in it lays out from the edge of the quote. ([#67])
 - A quote or a code block on the line of a list marker, as in `- > quote` or `` - ```bash ``, put the bullet on a
   row of its own above the block. Now the bullet is on the row of the first line of the block, left of the block,
-  as on GitHub. ([#NN])
+  as on GitHub. ([#67])
 - An ordered list with `)` delimiters, as in `1)`, showed `1.`. Now its markers keep the delimiter of the source.
-  ([#NN])
+  ([#67])
 - A loose list, with a blank line between its items, showed its items as close as the items of a tight list. Now
-  each item of a loose list has the space between two paragraphs above it, as on GitHub. ([#NN])
+  each item of a loose list has the space between two paragraphs above it, as on GitHub. ([#67])
 - The formatting in the text of a link, as in ``[**bold** and `code`](url)``, was lost, and the link showed as plain
   link text. Now each formatted run of the link keeps its style, as on GitHub: italic, strikethrough, inline code,
   and bold where the app registers a bold font. A hover on any run underlines the whole link, and a click on any
-  run opens it, with the text of the whole link. A link in a table cell still shows no formatting. ([#NN])
+  run opens it, with the text of the whole link. A link in a table cell still shows no formatting. ([#67])
 
 ## [0.2.0] - 2026-12-01
 
@@ -361,3 +361,4 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 [#62]: https://github.com/membrane-io/egui_markdown/pull/62
 [#63]: https://github.com/membrane-io/egui_markdown/pull/63
 [#64]: https://github.com/membrane-io/egui_markdown/pull/64
+[#67]: https://github.com/membrane-io/egui_markdown/pull/67
