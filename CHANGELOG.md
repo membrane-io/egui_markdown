@@ -25,7 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   to its code while it streamed. ([#56])
 - An image without a size stretched to the available width, and in a scroll area it shrank to the height of
   the view, so its size depended on where it was. It now shows at the size of its texture, as in a browser,
-  and shrinks only to the available width.
+  and shrinks only to the available width. ([#59])
 
 ## [0.2.0] - 2026-12-01
 
@@ -290,3 +290,4 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 [#53]: https://github.com/membrane-io/egui_markdown/pull/53
 [#56]: https://github.com/membrane-io/egui_markdown/pull/56
 [#57]: https://github.com/membrane-io/egui_markdown/pull/57
+[#59]: https://github.com/membrane-io/egui_markdown/pull/59
