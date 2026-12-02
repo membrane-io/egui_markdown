@@ -26,7 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A code block has the same space above and below it with `scroll_code_blocks` on and off: the space that the
   label puts between two blocks, such as between a paragraph and a table. Without `scroll_code_blocks`, two code
   blocks next to each other were 5 points apart, and a code block was 11 points from text, where a scrolling code
-  block was 12 points from both.
+  block was 12 points from both. ([#61])
 
 ## [0.2.0] - 2026-12-01
 
@@ -291,3 +291,4 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 [#53]: https://github.com/membrane-io/egui_markdown/pull/53
 [#56]: https://github.com/membrane-io/egui_markdown/pull/56
 [#57]: https://github.com/membrane-io/egui_markdown/pull/57
+[#61]: https://github.com/membrane-io/egui_markdown/pull/61
