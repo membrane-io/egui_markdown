@@ -282,12 +282,14 @@ pub fn heal(s: &str) -> Cow<'_, str> {
     fence = next_fence(fence, line);
   }
   if let Some(fence) = fence {
-    // Only a run of the same character, at least as long as the opener, closes a fence.
-    let mut healed = String::with_capacity(s.len() + fence.len + 1);
+    // Only a run of the same character, at least as long as the opener, closes a fence. The run gets the indent
+    // of the opener, because a run in the first column ends a list item that holds the fence.
+    let mut healed = String::with_capacity(s.len() + fence.indent.len() + fence.len + 1);
     healed.push_str(s);
     if !s.ends_with('\n') {
       healed.push('\n');
     }
+    healed.push_str(fence.indent);
     healed.extend(std::iter::repeat_n(fence.marker, fence.len));
     return Cow::Owned(healed);
   }
@@ -310,9 +312,11 @@ pub fn heal(s: &str) -> Cow<'_, str> {
 
 /// The opening run of a fenced code block.
 #[derive(Clone, Copy)]
-struct Fence {
+struct Fence<'s> {
   marker: char,
   len: usize,
+  /// The whitespace before the run.
+  indent: &'s str,
 }
 
 /// The open fence after `line`, given the open fence before it.
@@ -320,7 +324,7 @@ struct Fence {
 /// A fence opens with a run of 3 or more backticks or tildes, and a backtick fence has no backtick
 /// after its run. It closes with a run of the same character that is at least as long, with nothing
 /// after it. So a backtick run inside a tilde fence, or a short run inside a long fence, is code.
-fn next_fence(open: Option<Fence>, line: &str) -> Option<Fence> {
+fn next_fence<'s>(open: Option<Fence<'s>>, line: &'s str) -> Option<Fence<'s>> {
   let body = line.trim_start();
   let Some(marker) = body.chars().next().filter(|c| matches!(c, '`' | '~')) else { return open };
   let len = body.len() - body.trim_start_matches(marker).len();
@@ -332,7 +336,7 @@ fn next_fence(open: Option<Fence>, line: &str) -> Option<Fence> {
     Some(fence) if fence.marker == marker && len >= fence.len && rest.trim().is_empty() => None,
     Some(fence) => Some(fence),
     None if marker == '`' && rest.contains('`') => None,
-    None => Some(Fence { marker, len }),
+    None => Some(Fence { marker, len, indent: &line[..line.len() - body.len()] }),
   }
 }
 
@@ -1934,6 +1938,41 @@ mod tests {
     assert!(!healed.ends_with("\n\n```"));
   }
 
+  /// Heal closes a fence with the indent of its opening line, so the closing fence is in the same list item.
+  #[test]
+  fn heal_closes_a_fence_in_a_list_item_with_its_indent() {
+    assert_eq!(super::heal("Intro\n\n- Step:\n\n  ```bash\n  npm"), "Intro\n\n- Step:\n\n  ```bash\n  npm\n  ```");
+    assert_eq!(super::heal("1. Step:\n   ```bash\n   npm\n"), "1. Step:\n   ```bash\n   npm\n   ```");
+    assert_eq!(super::heal("- a\n  - b\n\n    ```\n    x"), "- a\n  - b\n\n    ```\n    x\n    ```");
+    assert_eq!(super::heal("10. Step:\n\n    ~~~~py\n    x"), "10. Step:\n\n    ~~~~py\n    x\n    ~~~~");
+    assert_eq!(super::heal("- Step:\n\n\t```\n\tx"), "- Step:\n\n\t```\n\tx\n\t```");
+    assert_eq!(super::heal("- Step:\n\n ```\n x"), "- Step:\n\n ```\n x\n ```");
+  }
+
+  /// At each prefix of a reply with a fence in a list item, the healed text has the one code block of the reply
+  /// once the fence opens, and no code block before.
+  #[test]
+  fn heal_of_each_prefix_of_a_fence_in_a_list_item_has_one_code_block() {
+    for reply in [
+      "Intro\n\n- Step:\n\n  ```bash\n  npm i\n  ```\n\nDone.",
+      "Intro\n\n1. Step:\n   ```bash\n   npm i\n   ```\n\nDone.",
+      "Intro\n\n- Outer:\n  - Inner:\n\n    ```bash\n    npm i\n    ```\n\nDone.",
+      "Intro\n\n10. Step:\n\n    ```bash\n    npm i\n    ```\n\nDone.",
+      "Intro\n\n- Step:\n\n  ~~~~py\n  x = 1\n  ~~~~\n\nDone.",
+      "Intro\n\n- Step:\n\n ```bash\n npm i\n ```\n\nDone.",
+      "Intro\n\n- Step:\n\n   ```bash\n   npm i\n   ```\n\nDone.",
+      "Intro\n\n- Step:\n\n\t```bash\n\tnpm i\n\t```\n\nDone.",
+    ] {
+      let opened = reply.find(['`', '~']).unwrap() + 3;
+      let ends = reply.char_indices().map(|(at, _)| at).skip(1).chain([reply.len()]);
+      for end in ends {
+        let healed = super::heal(&reply[..end]);
+        let blocks = parse(&healed).tokens.iter().filter(|token| matches!(token, Token::CodeBlock { .. })).count();
+        assert_eq!(blocks, usize::from(end >= opened), "{healed:?}");
+      }
+    }
+  }
+
   #[test]
   fn heal_unclosed_bold() {
     let healed = super::heal("**bold text");
@@ -2613,6 +2652,9 @@ End [![z ![n](u7) w](u5)](t5).
   /// Empty fences, with and without a language, with a blank line, in a list item and in a blockquote.
   const EMPTY_FENCES: &str = "Intro\n\n```\n```\n\n```py\n```\n\n~~~\n\n~~~\n\n- item\n\n  ```\n  ```\n- next\n\n> ```\n> ```\n\nEnd.\n\n```py\n";
 
+  /// Fences in list items: under a bullet, under an ordered marker, under a wide marker, and in a nested item.
+  const LIST_ITEM_FENCES: &str = "Intro\n\n- Step:\n\n  ```bash\n  npm i\n  ```\n\n1. Step:\n   ```bash\n   npm i\n   ```\n\n10. Wide:\n\n    ~~~~\n    x\n    ~~~~\n\n- Outer\n  - Inner\n\n    ```\n    y\n    ```\n\nDone.\n";
+
   fn stream_documents() -> Vec<String> {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut docs = vec![
@@ -2621,6 +2663,7 @@ End [![z ![n](u7) w](u5)](t5).
       format!("{RESUME_EDGES}\n[ref]: https://example.com\n"),
       LINKED_IMAGES.to_string(),
       EMPTY_FENCES.to_string(),
+      LIST_ITEM_FENCES.to_string(),
     ];
     for entry in std::fs::read_dir(root.join("examples/markdown")).unwrap() {
       docs.push(std::fs::read_to_string(entry.unwrap().path()).unwrap());

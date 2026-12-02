@@ -20,6 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An empty fenced code block showed nothing, and a fenced block with only blank lines showed a thin strip. A
   streamed fence showed nothing until its first code character. Now an empty code block is an empty box with the
   height of a block with one line, as on GitHub, from the moment its fence opens. ([#56])
+- Heal closed an open fence in a list item with a fence in the first column, which ended the list and opened
+  a new fence. A streamed fence in a list item now gets a closing fence with the indent of its opener. ([#56])
 
 ## [0.2.0] - 2026-12-01
 

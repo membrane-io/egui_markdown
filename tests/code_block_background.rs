@@ -220,3 +220,45 @@ fn a_code_block_that_goes_back_to_empty_has_the_box_of_a_new_empty_block() {
     assert_eq!(heights(empty), heights(one_line), "scroll {scroll}");
   }
 }
+
+/// Replies with a fence in a list item: under a bullet, under an ordered marker, in a nested item, under a wide
+/// marker, with tildes, with an indent other than the content indent of the item, and indented with a tab.
+const LIST_ITEM_FENCES: [&str; 8] = [
+  "Intro\n\n- Step:\n\n  ```bash\n  npm i\n  ```\n\nDone.",
+  "Intro\n\n1. Step:\n   ```bash\n   npm i\n   ```\n\nDone.",
+  "Intro\n\n- Outer:\n  - Inner:\n\n    ```bash\n    npm i\n    ```\n\nDone.",
+  "Intro\n\n10. Step:\n\n    ```bash\n    npm i\n    ```\n\nDone.",
+  "Intro\n\n- Step:\n\n  ~~~~py\n  x = 1\n  ~~~~\n\nDone.",
+  "Intro\n\n- Step:\n\n ```bash\n npm i\n ```\n\nDone.",
+  "Intro\n\n- Step:\n\n   ```bash\n   npm i\n   ```\n\nDone.",
+  "Intro\n\n- Step:\n\n\t```bash\n\tnpm i\n\t```\n\nDone.",
+];
+
+/// A streamed fence in a list item shows one box from the prefix that opens it, because the fence that heal
+/// closes it with is in the list item too.
+#[test]
+fn a_streamed_fence_in_a_list_item_shows_one_box() {
+  for reply in LIST_ITEM_FENCES {
+    let opened = reply.find(['`', '~']).unwrap() + 3;
+    for scroll in [false, true] {
+      let ctx = Context::default();
+      let ends = reply.char_indices().map(|(at, _)| at).skip(1).chain([reply.len()]);
+      for end in ends {
+        let prefix = &reply[..end];
+        let shown = show_in(&ctx, prefix, |label| label.heal(true).scroll_code_blocks(scroll));
+        let expected = usize::from(end >= opened);
+        assert_eq!(shown.backgrounds.len(), expected, "{prefix:?}, scroll {scroll}: {:?}", shown.backgrounds);
+      }
+    }
+  }
+  // Heal does not close a fence in a quote, and the parser closes it at the end of the text.
+  let reply = "Intro\n\n> - Step:\n>\n>   ```py\n>   x = 1\n>   ```\n\nDone.";
+  for scroll in [false, true] {
+    let ctx = Context::default();
+    let ends = reply.char_indices().map(|(at, _)| at).skip(1).chain([reply.len()]);
+    for end in ends {
+      let shown = show_in(&ctx, &reply[..end], |label| label.heal(true).scroll_code_blocks(scroll));
+      assert!(shown.backgrounds.len() <= 1, "{:?}, scroll {scroll}: {:?}", &reply[..end], shown.backgrounds);
+    }
+  }
+}
