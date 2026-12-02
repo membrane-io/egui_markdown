@@ -72,7 +72,7 @@ impl LinkHandler for Handler {
       true
     } else if href.starts_with("status://") {
       // This text sets the width of the badge. `color` is transparent, so the text does not show.
-      job.append(&format!(" {text} "), 0.0, TextFormat { font_id: font.clone(), color, ..Default::default() });
+      job.append(&badge_text(text), 0.0, TextFormat { font_id: font.clone(), color, ..Default::default() });
       true
     } else {
       false
@@ -85,7 +85,7 @@ impl LinkHandler for Handler {
 
   fn paint_inline_widget(&self, ui: &mut Ui, text: &str, href: &str, font: &FontId, rows: &[InlineWidgetRow]) {
     let fill = if href == "status://passing" { Color32::from_rgb(40, 150, 70) } else { Color32::from_rgb(200, 60, 60) };
-    let badge_text: Vec<char> = format!(" {text} ").chars().collect();
+    let badge_text: Vec<char> = badge_text(text).chars().collect();
     // A badge that wraps covers more than one row. Paint the part of the text that each row holds.
     for row in rows {
       let row_text: String = badge_text[row.chars.clone()].iter().collect();
@@ -109,4 +109,10 @@ impl LinkHandler for Handler {
     });
     Some(frame.response)
   }
+}
+
+/// The text of a status badge. No-break spaces pad it, so that a row does not end with the space at the start of
+/// the badge, and the badge moves to the next row as a whole while it fits.
+fn badge_text(text: &str) -> String {
+  format!("\u{a0}{text}\u{a0}")
 }
