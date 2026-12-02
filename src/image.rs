@@ -50,6 +50,12 @@ pub(crate) fn image_size(ui: &Ui, url: &str, width: Option<u16>, height: Option<
   (size, loading)
 }
 
+/// Whether the image at `url` still loads, as [`image_size`] asks for it with `max_width`. A label that culls a
+/// block with an image that loads asks on each frame, which keeps the image loading, as a layout of the block would.
+pub(crate) fn loads(ui: &Ui, url: &str, max_width: f32) -> bool {
+  matches!(source_size(ui, url, max_width), Ok(None))
+}
+
 /// Whether the image at `url` failed to load. An image that loads, or that has loaded, did not fail.
 pub(crate) fn failed_to_load(ui: &Ui, url: &str, max_width: f32) -> bool {
   source_size(ui, url, max_width).is_err()

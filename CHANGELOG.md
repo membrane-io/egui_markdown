@@ -32,6 +32,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   instead of stopping at once. ([#58])
 - An image without a size no longer stretches to fill the available width. It shows at its natural size, as in
   a browser, and shrinks only to the available width. ([#59])
+- A block outside the view with an image that loads is culled again, at the size that it has while the image
+  loads. The label asks for the image on each frame, and lays out the block once the image has loaded or failed.
+  It laid out the block on each frame until the image loaded, which egui's HTTP loader gives up on after 30
+  seconds: a frame with 500 tables below the view, each with an image that does not load, took 2.7 ms where it
+  now takes 0.16 ms. ([#NN])
 
 ### Fixed
 
@@ -67,9 +72,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An image without a size that was outside the view when it finished loading, in a block or in a table cell, kept
   the height of its loading square until it scrolled into the view, as in a streamed reply that the user scrolled
   up from. The label and the scroll bar were too short, and jumped when the image came into the view, and
-  `calculate_size` measured the same wrong height. Now the label does not cull a block with an image that loads,
-  and the image takes its size when it loads. The label lays out that block on each frame until the image loads,
-  and culls it again after. ([#64])
+  `calculate_size` measured the same wrong height. Now the image takes its size when it loads, also outside the
+  view. ([#64])
 - A paragraph with an inline widget, such as a status badge, had the y of `Spacing::item_spacing` below it for each
   widget, but only while it was in the view. Outside the view it kept the height of its text, so from the second
   frame a label that culled was shorter than one that culled nothing, by 12 points for the showcase, and

@@ -1,6 +1,6 @@
 //! Markdown tables, rendered with `egui_extras::TableBuilder`.
 
-use std::cell::Cell;
+use std::cell::RefCell;
 
 use egui::text::LayoutJob;
 use egui::{
@@ -15,8 +15,8 @@ use crate::style::InlineCodeStyle;
 use crate::types::{Alignment, ImageLink, TableData, Token, TokenStyle};
 
 /// Render a markdown table using `egui_extras::TableBuilder`, styled by [`egui::Visuals::table`]. Return the
-/// rect that the table allocated, whether a link in a cell received a click, and whether an image in a cell
-/// loads and changes the size of the table when it does. When `interactable` is
+/// rect that the table allocated, whether a link in a cell received a click, and the images in the cells that load
+/// and change the size of the table when they do, with the max width of each. When `interactable` is
 /// `false`, a link has no hover and no click, and an image in a link is a plain image.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn show_table(
@@ -28,10 +28,10 @@ pub(crate) fn show_table(
   inline_code_style: &InlineCodeStyle,
   link_handler: Option<&dyn LinkHandler>,
   interactable: bool,
-) -> (Rect, bool, bool) {
+) -> (Rect, bool, Vec<(String, f32)>) {
   let num_cols = data.alignments.len();
   if num_cols == 0 {
-    return (Rect::NOTHING, false, false);
+    return (Rect::NOTHING, false, Vec::new());
   }
 
   let table_style = ui.visuals().table;
@@ -52,7 +52,7 @@ pub(crate) fn show_table(
     link_handler,
     interactable,
     max_image_width: (ui.available_width() - margin_x - 2.0 * outline.width).max(0.0),
-    image_loading: Cell::new(false),
+    loading_images: RefCell::default(),
   };
   let Measured { col_widths, header_h, row_heights } = measure_table(ui, data, &cell_style);
 
@@ -136,7 +136,7 @@ pub(crate) fn show_table(
   paint_table_chrome(ui, output.inner, output.inner_rect, outline, outer_radius);
   // The scroll area shrinks `inner_rect` to the content before it allocates.
   let size = Vec2::new(output.inner_rect.width().min(output.content_size.x), output.content_size.y);
-  (Rect::from_min_size(output.inner_rect.min, size), link_clicked, cell_style.image_loading.get())
+  (Rect::from_min_size(output.inner_rect.min, size), link_clicked, cell_style.loading_images.take())
 }
 
 /// Paint the outline of the visible part of the table, and a light inner shadow on each edge that the
@@ -211,8 +211,9 @@ struct CellStyle<'a> {
   /// only when it is.
   interactable: bool,
   max_image_width: f32,
-  /// Whether an image in a cell loads, with a size that changes when it does. [`layout_cell`] sets it.
-  image_loading: Cell<bool>,
+  /// The images in the cells that load, with a size that changes when they do, and the max width of each.
+  /// [`layout_cell`] adds them.
+  loading_images: RefCell<Vec<(String, f32)>>,
 }
 
 impl CellStyle<'_> {
@@ -272,7 +273,11 @@ fn layout_cell<'a, 's>(ui: &Ui, tokens: &'a [Token<'s>], style: &CellStyle, is_h
         }
         let (size, loading) = crate::image::image_size(ui, url, *width, *height, style.max_image_width);
         if loading {
-          style.image_loading.set(true);
+          // A table measures its cells more than once, so it keeps one entry for each image.
+          let mut loading_images = style.loading_images.borrow_mut();
+          if !loading_images.iter().any(|(known, _)| known.as_str() == url.as_ref()) {
+            loading_images.push((url.to_string(), style.max_image_width));
+          }
         }
         parts.push((CellPart::Image { url, alt, title: title.as_deref(), link: link.as_deref() }, size));
         text_start = i + 1;

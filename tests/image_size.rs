@@ -4,7 +4,7 @@
 
 use egui::load::{ImageLoadResult, ImageLoader, ImagePoll, LoadError, SizeHint};
 use egui::{pos2, vec2, Context, Id, RawInput, Rect, UiBuilder, Vec2};
-use egui_markdown::MarkdownLabel;
+use egui_markdown::{ImageLoad, LinkHandler, MarkdownLabel};
 
 /// A 200 by 100 pixel image, which `image_context` loads.
 const PHOTO: &str = "bytes://photo.png";
@@ -333,13 +333,29 @@ impl egui::load::TextureLoader for LookupCounter {
   }
 }
 
+/// A link handler that loads each image, as the default one does, and counts the calls of `load_image`, which the
+/// label makes each time that it lays out an image, and only then.
+#[derive(Default)]
+struct LoadImageCounter {
+  calls: std::sync::atomic::AtomicUsize,
+}
+
+impl LinkHandler for LoadImageCounter {
+  fn load_image(&self, _url: &str) -> ImageLoad {
+    self.calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    ImageLoad::Load
+  }
+}
+
 /// One frame of [`below_the_view`]: the size that `show` gives the label, the size that `calculate_size` measures,
-/// and the number of lookups of the image in the frame.
+/// the number of lookups of the image in the frame, and the number of calls of [`LinkHandler::load_image`], which
+/// counts the layouts of the image.
 #[derive(Clone, Copy, Debug)]
 struct BelowTheView {
   shown: Vec2,
   measured: Vec2,
   lookups: usize,
+  layouts: usize,
 }
 
 /// The frames of a label of `text` with a `late://` image that starts to load in the view, on frame 0, and is below
@@ -350,6 +366,7 @@ fn below_the_view(text: &str, hug_content: bool) -> Vec<BelowTheView> {
   ctx.add_image_loader(loader.clone());
   let counter = std::sync::Arc::new(LookupCounter::default());
   ctx.add_texture_loader(counter.clone());
+  let handler = LoadImageCounter::default();
   let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(600.0, 400.0));
   let mut frames = Vec::new();
   for frame in 0..6 {
@@ -362,14 +379,15 @@ fn below_the_view(text: &str, hug_content: bool) -> Vec<BelowTheView> {
       let mut child = ui.new_child(UiBuilder::new().max_rect(screen));
       egui::ScrollArea::vertical().max_height(400.0).vertical_scroll_offset(offset).show(&mut child, |ui| {
         ui.add_space(1000.0);
-        let label = MarkdownLabel::new(Id::NULL.with("below"), text).hug_content(hug_content);
+        let label = MarkdownLabel::new(Id::NULL.with("below"), text).hug_content(hug_content).link_handler(&handler);
         measured = label.calculate_size(ui);
         shown = label.show(ui).response.rect.size();
       });
     });
     output.textures_delta.clear();
     let lookups = counter.lookups.swap(0, std::sync::atomic::Ordering::Relaxed);
-    frames.push(BelowTheView { shown, measured, lookups });
+    let layouts = handler.calls.swap(0, std::sync::atomic::Ordering::Relaxed);
+    frames.push(BelowTheView { shown, measured, lookups, layouts });
   }
   frames
 }
@@ -418,6 +436,32 @@ fn a_loading_image_with_one_side_below_the_view_takes_its_size_when_it_loads() {
       assert_eq!((sizes.shown, sizes.measured), (expected, expected), "{text:?}, frame {frame}: {frames:?}");
     }
     assert_culled_once_loaded(text, &frames);
+  }
+}
+
+/// While an image below the view loads, the label culls its block at the size that it had when the label last laid
+/// it out, and lays it out again on the frame that the image loads, so that the image takes its size. The label does
+/// not lay out the block on each frame while the image loads: a reply with many images that never load, from a host
+/// that does not answer, would lay out each of them on each frame, until egui gives up on them after 30 seconds.
+#[test]
+fn a_loading_image_below_the_view_is_laid_out_only_when_it_loads() {
+  let texts = [
+    "Intro.\n\n![late](late://a.png)\n\nOutro.",
+    "Intro.\n\n| Image |\n| --- |\n| ![late](late://a.png) |",
+    r#"<img src="late://a.png" alt="late" height="50">"#,
+  ];
+  for text in texts {
+    let frames = below_the_view(text, false);
+    let layouts: Vec<usize> = frames.iter().map(|frame| frame.layouts).collect();
+    assert!(
+      layouts[0] > 0 && layouts[3] > 0,
+      "{text:?}: the label lays out the image in the view, and when it loads: {layouts:?}"
+    );
+    assert_eq!(
+      [layouts[1], layouts[2], layouts[4], layouts[5]],
+      [0; 4],
+      "{text:?}: the label culls the image below the view: {layouts:?}"
+    );
   }
 }
 
