@@ -226,6 +226,69 @@ fn an_image_without_a_size_takes_a_small_square_while_it_loads() {
   }
 }
 
+/// An image loader that keeps each `late://` image loading until `ready` is set, and then gives a 200 by 100
+/// pixel image.
+#[derive(Default)]
+struct LateLoader {
+  ready: std::sync::atomic::AtomicBool,
+}
+
+impl ImageLoader for LateLoader {
+  fn id(&self) -> &str {
+    concat!(module_path!(), "::LateLoader")
+  }
+
+  fn load(&self, _ctx: &Context, uri: &str, _size_hint: SizeHint) -> ImageLoadResult {
+    if !uri.starts_with("late://") {
+      Err(LoadError::NotSupported)
+    } else if self.ready.load(std::sync::atomic::Ordering::Relaxed) {
+      let image = egui::ColorImage::filled([200, 100], egui::Color32::RED);
+      Ok(ImagePoll::Ready { image: std::sync::Arc::new(image) })
+    } else {
+      Ok(ImagePoll::Pending { size: None })
+    }
+  }
+
+  fn forget(&self, _uri: &str) {}
+
+  fn forget_all(&self) {}
+
+  fn byte_size(&self) -> usize {
+    0
+  }
+}
+
+/// A loading image that a horizontal scroll area has scrolled past still loads. Its spinner is out of the view,
+/// but the block across the available width is in it, so the label shows the image again on each frame, and the
+/// image takes its size when it loads.
+#[test]
+fn a_loading_image_left_of_the_view_loads() {
+  let ctx = image_context(1.0);
+  let loader = std::sync::Arc::new(LateLoader::default());
+  ctx.add_image_loader(loader.clone());
+  let text = "Intro.\n\n![late](late://a.png)\n\nOutro.";
+  let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(600.0, 400.0));
+  let mut heights = Vec::new();
+  for frame in 0..5 {
+    if frame == 3 {
+      loader.ready.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    let mut height = 0.0;
+    let mut output = ctx.run_ui(RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+      let mut child = ui.new_child(UiBuilder::new().max_rect(screen));
+      let scroll_area = egui::ScrollArea::horizontal().max_width(300.0).horizontal_scroll_offset(100.0);
+      scroll_area.show(&mut child, |ui| {
+        ui.set_width(900.0);
+        height = MarkdownLabel::new(Id::NULL.with("late"), text).show(ui).response.rect.height();
+      });
+    });
+    output.textures_delta.clear();
+    heights.push(height);
+  }
+  assert_eq!(heights[0], heights[2], "the image loads: {heights:?}");
+  assert_eq!(heights[4], heights[0] - 24.0 + 100.0, "the image loaded: {heights:?}");
+}
+
 /// An image that fails to load shows its alt text after a warning sign, wider than the square of a loading image,
 /// and as tall as the text.
 #[test]

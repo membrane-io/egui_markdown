@@ -301,7 +301,8 @@ fn cached_block_size(
 /// when the block is in the view or has no valid size. The size is valid only at the available width that the
 /// block was measured at, so a panel that shrinks does not keep the width of an earlier frame. A block narrower
 /// than the available width keeps its width, so that a label that hugs its content, and `calculate_size`, which
-/// culls each block that it knows, measure it as `show` shows it.
+/// culls each block that it knows, measure it as `show` shows it. The block is in the view when the space across
+/// the available width is.
 fn try_cull_block(
   ui: &mut Ui,
   out: &mut Rendered,
@@ -313,7 +314,10 @@ fn try_cull_block(
   let Some(size) = cached_block_size(ui, block_sz_id, revision, index, ui.available_width(), block_hash) else {
     return false;
   };
-  let est_rect = Rect::from_min_size(ui.available_rect_before_wrap().min, size);
+  // The test for the view takes the whole available width. A block narrower than that, such as the spinner of an
+  // image that loads, can be out of a view that scrolls sideways while the space after it is in the view, and
+  // a culled image would never see its texture load.
+  let est_rect = Rect::from_min_size(ui.available_rect_before_wrap().min, Vec2::new(ui.available_width(), size.y));
   if ui.is_rect_visible(est_rect) {
     return false;
   }
