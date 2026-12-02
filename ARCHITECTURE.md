@@ -59,9 +59,9 @@ the source too.
 The **frame key** (`frame_key`) holds every input of a layout that is not a token: the style, the code font
 size, `LinkHandler::id`, the font, the text color, the egui visuals that `build_layout` reads (dark mode, the
 hyperlink color, the strong text color, `Visuals::code`), the egui sizes that it reads (`Spacing::icon_width`
-and the size of `TextStyle::Body`, for the slot of a task list box, and the y of `Spacing::item_spacing`, for the
-blank row next to a code block), the identity of the code theme, and the
-fonts epoch. It costs the same on each frame, whatever the length of the document.
+and the size of `TextStyle::Body`, for the slot of a task list box, and the y of `Spacing::item_spacing`, for
+the blank row next to a code block), the identity of the code theme, and the fonts epoch. It costs the same on
+each frame, whatever the length of the document.
 
 **Scrolling code blocks.** The source, the job and the galley of a `StreamingCodeCache` are each in an
 `Arc`, so the clone that `get_temp` makes on each frame copies no text. When the identity is the same and the
