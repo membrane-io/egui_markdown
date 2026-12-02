@@ -915,7 +915,8 @@ pub fn parse<'s>(s: &'s str) -> Markdown<'s> {
 /// before `s`, and the last two of them set the breaks before the first block of `s`.
 ///
 /// With `scan`, also note the number of tokens before each line of its candidates where a block starts at the top
-/// level, the link reference definitions and the footnote definitions, and the uses of link references.
+/// level, the link reference definitions and the footnote definitions, and the uses of link references. A reference
+/// to a label that the text does not define gets the definition from the [`Labels`] of the text before `s`.
 fn parse_into<'s>(s: &'s str, tokens: &mut Vec<Token<'s>>, scan: Option<(&mut TailScan, &Labels)>) {
   #[cfg(test)]
   tests::PARSES.with(|count| count.set(count.get() + 1));
@@ -926,12 +927,15 @@ fn parse_into<'s>(s: &'s str, tokens: &mut Vec<Token<'s>>, scan: Option<(&mut Ta
   options.insert(Options::ENABLE_TASKLISTS);
 
   let (mut scan, kept) = scan.unzip();
-  // A reference with no definition, as in `[a]`, is text, and a later definition can make it a link.
+  // A reference with no definition in `s`, as in `[a]`, gets the definition of the text before `s`, or is text, and a
+  // later definition can make it a link.
   let mut broken = Vec::new();
   let mut on_broken = |link: BrokenLink<'s>| -> Option<(CowStr<'s>, CowStr<'s>)> {
-    kept?;
-    broken.push((link.span.start, Label::new(false, &link.reference)));
-    None
+    let kept = kept?;
+    let label = Label::new(false, &link.reference);
+    let target = kept.defined.get(&label).map(|(dest, title)| (dest.clone().into(), title.clone().into()));
+    broken.push((link.span.start, label));
+    target
   };
   let parser = Parser::new_with_broken_link_callback(s, options, Some(&mut on_broken));
   if let Some(scan) = scan.as_deref_mut() {
@@ -1534,6 +1538,9 @@ struct TailScan {
   uses: Vec<(usize, Label)>,
   /// The bytes of the uses of footnotes whose label the scan cannot read.
   any_footnote: Vec<usize>,
+  /// The reference links and images that a definition expands, each at its byte, with the length of its destination
+  /// and title, which counts against the expansion limit of pulldown-cmark.
+  expansions: Vec<(usize, usize)>,
 }
 
 impl TailScan {
@@ -1554,6 +1561,14 @@ impl TailScan {
       {
         self.uses.push((at, Label::new(false, id)));
       }
+      _ => {}
+    }
+    match event {
+      Event::Start(Tag::Link { link_type, dest_url, title, .. } | Tag::Image { link_type, dest_url, title, .. })
+        if !matches!(link_type, LinkType::Inline | LinkType::Autolink | LinkType::Email) =>
+      {
+        self.expansions.push((at, dest_url.len() + title.len()));
+      }
       Event::Start(Tag::FootnoteDefinition(label)) => {
         self.definitions.push((at, Label::new(true, label), Target::default()));
       }
@@ -1572,6 +1587,7 @@ impl TailScan {
     self.definitions.iter_mut().for_each(|(at, ..)| *at += by);
     self.uses.iter_mut().for_each(|(at, _)| *at += by);
     self.any_footnote.iter_mut().for_each(|at| *at += by);
+    self.expansions.iter_mut().for_each(|(at, _)| *at += by);
   }
 
   /// The target of the first definition of each label.
@@ -1586,14 +1602,15 @@ impl TailScan {
   }
 
   /// Whether a parse that starts again at `point` gives other tokens on either side than a parse of the whole text,
-  /// because a label ties the two sides: a label that a definition before `point` gives to a use after it, and a
-  /// footnote use that the scan cannot read on one side, with a footnote definition on the other.
+  /// because a footnote ties the two sides: a footnote that a definition before `point` gives to a use after it, and
+  /// a footnote use that the scan cannot read on one side, with a footnote definition on the other.
   ///
-  /// A use before `point` of a label that a definition after it gives is no tie, as [`Labels`] says.
+  /// A link reference definition before `point` is no tie, because the parse from `point` gets it from [`Labels`].
+  /// A use before `point` of a label that a definition after it gives is no tie either, as [`Labels`] says.
   fn ties(&self, point: usize) -> bool {
     let footnote_definitions = self.definitions.iter().filter(|(_, label, _)| label.footnote).map(|(at, ..)| *at);
     let defined_before = |label: &Label| self.definitions.iter().any(|(at, other, _)| *at < point && other == label);
-    self.uses.iter().any(|(at, label)| *at >= point && defined_before(label))
+    self.uses.iter().any(|(at, label)| *at >= point && label.footnote && defined_before(label))
       || (self.any_footnote.iter().any(|&at| at >= point) && footnote_definitions.clone().any(|at| at < point))
       || (self.any_footnote.iter().any(|&at| at < point) && footnote_definitions.clone().any(|at| at >= point))
   }
@@ -1602,15 +1619,16 @@ impl TailScan {
 /// The labels of the text before a resume point, which tie it to the text after it.
 ///
 /// A link reference definition, such as `[a]: https://a.example`, makes each `[a]` in the text a link, also before
-/// the definition, and a footnote definition, such as `[^1]: Note`, makes each `[^1]` a footnote. So a parse that
-/// starts again at a resume point gives the tokens of a parse of the whole text only while the text after the point
-/// uses no label that the text before defines, and gives no label that the text before uses another target. A use
-/// whose definition comes later keeps the target that the parse of the use saw.
+/// the definition, and a footnote definition, such as `[^1]: Note`, makes each `[^1]` a footnote. The parse of the
+/// text after the resume point gets the link reference definitions before it through the broken-link callback of
+/// pulldown-cmark, but it cannot get a footnote definition. So that parse gives the tokens of a parse of the whole
+/// text only while the text after the point uses no footnote that the text before defines, gives no label that the
+/// text before defines another target, and gives no label that the text before uses another target. A use whose
+/// definition comes later keeps the target that the parse of the use saw.
 ///
 /// pulldown-cmark stops expanding reference links once their destinations and titles add up to the length of the
-/// text, or 100 KiB if more, and a parse of the text after a resume point starts with a full budget. So a text that
-/// expands more than that, such as one with a long destination used thousands of times, can show a link that a full
-/// parse shows as text.
+/// text, or 100 KB if more, and a parse of the text after a resume point starts with a full budget. So the labels
+/// count the expansions, and the text is parsed whole once they add up to [`EXPANSION_LIMIT`].
 #[derive(Clone, Default)]
 struct Labels {
   /// The labels that the text defines, each with the target of its first definition.
@@ -1620,20 +1638,37 @@ struct Labels {
   used: HashMap<Label, Option<Target>>,
   /// Whether the text holds a footnote use whose label the scan cannot read.
   any_footnote: bool,
+  /// The sum of the lengths of the destinations and the titles of the reference links and images of the text.
+  expanded: usize,
 }
 
+/// The expansion of reference links that a parse of any text allows, the least limit of pulldown-cmark.
+const EXPANSION_LIMIT: usize = 100_000;
+
 impl Labels {
+  /// Whether `tail`, the text after the resume point, uses a footnote that the text before defines. The parse of
+  /// the tail would then differ, so the caller parses the text whole without a parse of the tail first.
+  fn footnote_ties(&self, tail: &str) -> bool {
+    let defines_a_footnote = self.defined.keys().any(|label| label.footnote);
+    defines_a_footnote
+      && footnote_uses(tail)
+        .any(|(_, label)| label.is_none_or(|label| self.defined.contains_key(&Label::new(true, label))))
+  }
+
   /// Whether the tokens before the resume point, and the tokens of `tail`, the text after it, are those of a parse
   /// of the whole text: the tail gives each label that the text before uses the target that the parse of that text
-  /// saw, and uses no label that the text before defines.
+  /// saw, and each label that the text before defines its target, and uses no footnote that the text before defines.
   fn hold_with(&self, tail: &TailScan) -> bool {
     let targets = tail.targets();
     let target_of = |label: &Label| targets.get(label).copied();
-    targets.iter().all(|(label, target)| self.used.get(*label).is_none_or(|seen| seen.as_ref() == Some(*target)))
-      && self.used.iter().all(|(label, seen)| seen.is_none() || target_of(label) == seen.as_ref())
-      && !tail.uses.iter().any(|(_, label)| self.defined.contains_key(label))
+    targets.iter().all(|(label, target)| {
+      self.used.get(*label).is_none_or(|seen| seen.as_ref() == Some(*target))
+        && self.defined.get(*label).is_none_or(|defined| defined == *target)
+    }) && self.used.iter().all(|(label, seen)| seen.is_none() || target_of(label) == seen.as_ref())
+      && !tail.uses.iter().any(|(_, label)| label.footnote && self.defined.contains_key(label))
       && !(self.any_footnote && tail.definitions.iter().any(|(_, label, _)| label.footnote))
       && !(!tail.any_footnote.is_empty() && self.defined.keys().any(|label| label.footnote))
+      && self.expanded + tail.expansions.iter().map(|(_, len)| len).sum::<usize>() < EXPANSION_LIMIT
   }
 
   /// Add the labels of the text of `tail` before `point`, a resume point of the tail.
@@ -1652,6 +1687,7 @@ impl Labels {
       }
     }
     self.any_footnote |= tail.any_footnote.iter().any(|&at| at < point);
+    self.expanded += tail.expansions.iter().filter(|(at, _)| *at < point).map(|(_, len)| len).sum::<usize>();
   }
 }
 
@@ -1727,7 +1763,10 @@ impl ParseState {
   /// as [`Labels`] says, the text is parsed whole.
   pub(crate) fn parse(text: &str, previous: Option<ParseState>) -> ParseState {
     if let Some(mut previous) = previous {
-      if let Some((point, index, prefix)) = previous.resume.take().filter(|(_, _, prefix)| text.starts_with(&**prefix))
+      if let Some((point, index, prefix)) = previous
+        .resume
+        .take()
+        .filter(|(point, _, prefix)| text.starts_with(&**prefix) && !previous.labels.footnote_ties(&text[point.byte..]))
       {
         let mut tokens = std::sync::Arc::try_unwrap(previous.tokens).unwrap_or_else(|tokens| (*tokens).clone());
         tokens.truncate(index);
@@ -3302,6 +3341,48 @@ End [![z ![n](u7) w](u5)](t5).
     }
   }
 
+  /// Paragraphs that use a label, after its definition at the top, with a paragraph without a use after each: the
+  /// incremental parse keeps tokens, and each frame parses the text once.
+  #[test]
+  fn each_paragraph_can_use_a_definition_at_the_top() {
+    for (head, use_) in [("[docs]: https://docs.example", "[docs]"), ("Intro[^1].\n\n[^1]: The note.", "[^1]")] {
+      let paragraphs: String = (0..30)
+        .map(|n| format!("Paragraph {n} uses {use_} in its text.\n\nParagraph {n} uses no label.\n\n"))
+        .collect();
+      let doc = format!("{head}\n\n{paragraphs}");
+      let mut state: Option<ParseState> = None;
+      let (mut kept, mut frames, mut parses) = (0, 0, 0);
+      for end in doc.char_indices().map(|(at, _)| at).skip(1).chain([doc.len()]) {
+        let raw = &doc[..end];
+        let text = state.as_ref().map_or_else(|| heal(raw), |state| state.heal(raw));
+        PARSES.with(|count| count.set(0));
+        let next = ParseState::parse(&text, state.take());
+        parses = parses.max(PARSES.with(|count| count.get()));
+        assert_eq!(token_hashes(&next.tokens), token_hashes(&parse(&text).tokens), "{text:?}");
+        frames += 1;
+        kept += usize::from(next.kept_from.is_some_and(|(_, index)| index > 0));
+        state = Some(next);
+      }
+      assert_eq!(parses, 1, "{use_}: a frame parsed {parses} times");
+      if !use_.starts_with("[^") {
+        assert!(kept * 10 >= frames * 9, "{use_}: {kept} of {frames} frames kept tokens");
+      }
+    }
+  }
+
+  /// pulldown-cmark stops expanding reference links at 100 KB of destinations, so a text whose links expand more
+  /// than that shows the last ones as text.
+  #[test]
+  fn a_text_that_expands_past_the_limit_streams_as_a_full_parse() {
+    let mut doc = format!("[a]: /{}\n\n", "x".repeat(1000));
+    for n in 0..120 {
+      doc.push_str(&format!("Use {n} of [a] and [a].\n\n"));
+    }
+    let ends: Vec<usize> = doc.match_indices('\n').map(|(at, _)| at + 1).chain([doc.len() - 5]).collect();
+    stream_and_compare(&doc, &ends);
+    assert!(parse(&doc).tokens.iter().any(|token| matches!(token, Token::Text { text, .. } if text.contains("[a]"))));
+  }
+
   /// `head` and then paragraphs, and the number of frames after `head` that the incremental parse kept the tokens
   /// of `head`, out of the frames after `head`, as a label streams the text with heal on.
   fn frames_that_keep(head: &str) -> (usize, usize) {
@@ -3383,17 +3464,17 @@ End [![z ![n](u7) w](u5)](t5).
     assert!(resume_starts("a\n\nb").is_empty());
   }
 
-  /// A resume point between a definition and a use of its label is a tie, and a resume point between a use and a
-  /// later definition is not.
+  /// A resume point between a footnote definition and a use of its label is a tie, and a resume point between a use
+  /// and a later definition is not. A link reference definition is no tie.
   #[test]
-  fn a_resume_point_between_a_definition_and_a_use_ties() {
+  fn a_resume_point_between_a_footnote_definition_and_a_use_ties() {
     let ties = |s: &str| {
       let tail = parse_tail(s, 0, &[], &Labels::default());
       tail.points.iter().map(|(point, _)| tail.scan.ties(point.byte)).collect::<Vec<_>>()
     };
     assert_eq!(ties("[^1]: a\n\nb\n\nc[^1]\n\nd\n"), [true, true, false]);
     assert_eq!(ties("a[^1]\n\n[^1]: b\n\nc\n"), [false, false]);
-    assert_eq!(ties("[A]: /a\n\nb\n\nc [a]\n\nd\n"), [true, true, false]);
+    assert_eq!(ties("[A]: /a\n\nb\n\nc [a]\n\nd\n"), [false, false, false]);
     assert_eq!(ties("[a]: /a\n\nb [c]\n\nd\n"), [false, false]);
     // A use whose label the scan cannot read ties to each footnote definition on the other side.
     assert_eq!(ties("[^1]: a\n\nb\n\nc[^x\ny]\n\nd\n"), [true, true, false]);
