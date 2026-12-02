@@ -34,7 +34,7 @@ pub(crate) fn shows_as_text(handler: Option<&dyn LinkHandler>, url: &str, link: 
 /// aspect ratio.
 ///
 /// Also return whether the size changes when the image loads: the image loads, and the tag does not give both
-/// sides. A label must not keep that size for a block that it culls.
+/// sides. A label that culls such a block polls the image and lays the block out again once it loads.
 pub(crate) fn image_size(ui: &Ui, url: &str, width: Option<u16>, height: Option<u16>, max_width: f32) -> (Vec2, bool) {
   let source = source_size(ui, url, max_width);
   let loading = matches!(source, Ok(None)) && (width.is_none() || height.is_none());

@@ -74,7 +74,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   up from. The label and the scroll bar were too short, and jumped when the image came into the view, and
   `calculate_size` measured the same wrong height. Now the image takes its size when it loads, also outside the
   view. ([#64])
-- A paragraph with an inline widget, such as a status badge, had the y of `Spacing::item_spacing` below it for each
+- A paragraph with an inline widget, such as a status badge, had the item spacing of its parent `Ui` after it for each
   widget, but only while it was in the view. Outside the view it kept the height of its text, so from the second
   frame a label that culled was shorter than one that culled nothing, by 12 points for the showcase, and
   `calculate_size` then measured the shorter height. The label now paints an inline widget in a child `Ui` that
@@ -82,7 +82,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `LinkHandler::paint_inline_widget` that allocates space in its `Ui` no longer makes the label taller. ([#65])
 - An image that failed to load, which shows its alt text, took the available height of egui's default fit, so below
   the view in a scroll area it was 0 high, and its height depended on where it was. It now has the size of its
-  alt text in each place, as a loaded image has its own size. ([#65])
+  alt text in and out of the view, as a loaded image has its own size. ([#65])
 
 ## [0.2.0] - 2026-12-01
 

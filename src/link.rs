@@ -126,7 +126,8 @@ pub trait LinkHandler {
   ///
   /// The label calls this method after it places the galley, once for each link. `rows` holds one
   /// [`InlineWidgetRow`] for each row that the space covers, from top to bottom. `font` is the font that
-  /// [`Self::layout_link`] received for the link.
+  /// [`Self::layout_link`] received for the link. `ui` is a child that allocates no space in the label, so a
+  /// widget larger than its rows paints over the text around it instead of moving it.
   fn paint_inline_widget(&self, _ui: &mut Ui, _text: &str, _href: &str, _font: &FontId, _rows: &[InlineWidgetRow]) {}
 
   /// Return `true` to show the link as a widget with rows of its own, which [`Self::block_widget`] renders.
