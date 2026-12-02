@@ -1538,9 +1538,9 @@ fn starts_a_resumable_block(line: &str) -> bool {
   true
 }
 
-/// The label of a link reference definition or of a footnote, as pulldown-cmark matches it: without case, and with
-/// each run of whitespace as one space. pulldown-cmark joins only runs of ASCII whitespace, so two labels that it
-/// takes as different can be equal here, which keeps a text whole more often, but never less.
+/// The label of a link reference definition or of a footnote, as pulldown-cmark matches it: without case, with each
+/// run of ASCII whitespace as one space, and without whitespace at its ends. Other whitespace, such as a no-break
+/// space, is part of the label.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct Label {
   footnote: bool,
@@ -1549,7 +1549,9 @@ struct Label {
 
 impl Label {
   fn new(footnote: bool, name: &str) -> Self {
-    Self { footnote, name: UniCase::new(name.split_whitespace().collect::<Vec<_>>().join(" ")) }
+    // The ASCII whitespace of pulldown-cmark, which has the vertical tab that `char::is_ascii_whitespace` leaves out.
+    let words = name.split(|c: char| c == ' ' || ('\t'..='\r').contains(&c)).filter(|word| !word.is_empty());
+    Self { footnote, name: UniCase::new(words.collect::<Vec<_>>().join(" ")) }
   }
 }
 
@@ -3231,34 +3233,65 @@ End [![z ![n](u7) w](u5)](t5).
   fn an_incremental_parse_matches_a_full_parse_at_every_prefix() {
     let mut resumed = 0;
     for doc in stream_documents() {
-      let (mut kept, mut frames) = (0, 0);
-      for healing in [false, true] {
-        let mut state: Option<ParseState> = None;
-        let ends = doc.char_indices().map(|(at, _)| at).skip(1).chain([doc.len()]);
-        for end in ends {
-          let raw = &doc[..end];
-          let text = match (&state, healing) {
-            (Some(state), true) => state.heal(raw),
-            (None, true) => heal(raw),
-            (_, false) => Cow::Borrowed(raw),
-          };
-          if healing {
-            assert_eq!(text, heal(raw), "incremental heal of {raw:?}");
-          }
-          resumed += usize::from(state.as_ref().is_some_and(|state| state.resume.is_some()));
-          let next = ParseState::parse(&text, state.take());
-          let full = parse(&text);
-          assert_eq!(token_hashes(&next.tokens), token_hashes(&full.tokens), "incremental parse of {text:?}");
-          frames += 1;
-          kept += usize::from(next.kept_from.is_some_and(|(_, index)| index > 0));
-          state = Some(next);
-        }
-      }
+      let ends: Vec<usize> = doc.char_indices().map(|(at, _)| at).skip(1).chain([doc.len()]).collect();
+      let stream = stream_and_compare(&doc, &ends);
+      resumed += stream.resumed;
       if doc == SHOWCASE {
+        let (kept, frames) = (stream.kept, stream.frames);
         assert!(kept * 10 >= frames * 9, "{kept} of {frames} frames of the showcase kept tokens");
       }
     }
     assert!(resumed > 1000, "the incremental path ran only {resumed} times");
+  }
+
+  /// How a document streamed in [`stream_and_compare`].
+  struct Streamed {
+    /// The frames that started from the state of the frame before with a resume point.
+    resumed: usize,
+    /// The frames that kept tokens of the frame before.
+    kept: usize,
+    frames: usize,
+  }
+
+  /// Stream `doc` to each of `ends`, with heal off and on, as a label sees a reply arrive. At each prefix the
+  /// incremental heal and parse must give what a full heal and parse give.
+  fn stream_and_compare(doc: &str, ends: &[usize]) -> Streamed {
+    let mut streamed = Streamed { resumed: 0, kept: 0, frames: 0 };
+    for healing in [false, true] {
+      let mut state: Option<ParseState> = None;
+      for &end in ends {
+        let raw = &doc[..end];
+        let text = match (&state, healing) {
+          (Some(state), true) => state.heal(raw),
+          (None, true) => heal(raw),
+          (_, false) => Cow::Borrowed(raw),
+        };
+        if healing {
+          assert_eq!(text, heal(raw), "incremental heal of {raw:?}");
+        }
+        streamed.resumed += usize::from(state.as_ref().is_some_and(|state| state.resume.is_some()));
+        let next = ParseState::parse(&text, state.take());
+        let full = parse(&text);
+        assert_eq!(token_hashes(&next.tokens), token_hashes(&full.tokens), "incremental parse of {text:?}");
+        streamed.frames += 1;
+        streamed.kept += usize::from(next.kept_from.is_some_and(|(_, index)| index > 0));
+        state = Some(next);
+      }
+    }
+    streamed
+  }
+
+  /// [`stream_and_compare`] at every prefix of `doc`.
+  fn assert_streams(doc: &str) {
+    let ends: Vec<usize> = doc.char_indices().map(|(at, _)| at).skip(1).chain([doc.len()]).collect();
+    stream_and_compare(doc, &ends);
+  }
+
+  /// pulldown-cmark joins only ASCII whitespace in a label, so `[foo\u{a0}bar]` and `[foo bar]` are two labels.
+  #[test]
+  fn a_label_with_a_non_ascii_space_streams_as_a_full_parse() {
+    assert_streams("[foo bar]: /a\n\nUse [foo\u{a0}bar].\n\nMore.\n\n[foo\u{a0}bar]: /b\n");
+    assert_streams("[foo\u{b}bar]: /a\n\nUse [foo bar].\n\nMore.\n\n[foo bar]: /b\n");
   }
 
   /// `head` and then paragraphs, and the number of frames after `head` that the incremental parse kept the tokens
