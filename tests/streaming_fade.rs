@@ -117,8 +117,14 @@ fn a_word_keeps_its_kerning_while_it_fades_in() {
   assert_fade_moves_nothing("Text", 600.0);
 }
 
-/// egui guesses the direction of each section from its first letter, and has no bidi, so a split before a
-/// right-to-left word would shape that word from right to left and reverse the order of its glyphs.
+/// egui guesses the direction of each run from its first letter, and has no bidi, so a split before a right-to-left
+/// word would shape that word from right to left and reverse the order of its glyphs. A section of right-to-left
+/// text alone has one script, so only the check of the right-to-left blocks keeps it whole: each block has such a
+/// text, and a fade that forgets the block fails it.
+///
+/// The default fonts have no glyphs for the presentation forms, Phoenician or Adlam. egui draws such a letter as a
+/// missing glyph in the run of the primary font, and shapes that run in the direction of the script of its first
+/// letter, so the order of the missing glyphs still shows the direction.
 #[test]
 fn right_to_left_words_keep_their_order_while_they_fade_in() {
   for text in [
@@ -127,6 +133,17 @@ fn right_to_left_words_keep_their_order_while_they_fade_in() {
     "مرحبا بالعالم مرحبا",
     "- An item with שלום עולם in it\n- And `שלום עולם` in code",
     "Words in Привет мир and Γειά σου κόσμε",
+    // Hebrew and Arabic presentation forms, in 0xFB1D to 0xFDFF.
+    "ﬠﬡ ﬢ ﬣﬤ",
+    "ﷺ ﷻ ﷺ",
+    "abc ﷺ ﻻ def",
+    // Arabic presentation forms B, in 0xFE70 to 0xFEFF.
+    "ﻻ ﻷ ﻻ",
+    // Phoenician, in 0x10800 to 0x10FFF.
+    "𐤀𐤁 𐤂 𐤃𐤄",
+    // Adlam, in 0x1E800 to 0x1EFFF.
+    "𞤀𞤁 𞤂 𞤃𞤄",
+    "abc 𞤀𞤁 𞤂 def",
   ] {
     assert_fade_moves_nothing(text, 600.0);
   }
