@@ -131,3 +131,50 @@ fn a_wrapped_task_item_lines_up_with_its_text() {
     wrapped.xs[0]
   );
 }
+
+/// The x of the bar of a quote, and of the text in it, from the x of the text before the quote: `Text.` in
+/// `Text.\n\n> Quote.`.
+fn quote_offsets() -> (f32, f32) {
+  let painted = paint("Text.\n\n> Quote.\n", 400.0, false);
+  let [bar] = painted.bars[..] else { panic!("one bar, got {:?}", painted.bars) };
+  let text_x = painted.x_of("Text.");
+  (bar[0].x - text_x, painted.x_of("Quote.") - text_x)
+}
+
+/// A quote in a list item starts at the x of the item text, as on GitHub: its bar and its text are as far from the
+/// item text as a quote at the top level is from the text before it. A code block in the quote starts at the x of
+/// the text of the quote.
+#[test]
+fn a_quote_in_a_list_item_starts_at_the_item_text() {
+  let (bar_offset, text_offset) = quote_offsets();
+  for (md, item) in [
+    ("- An item.\n\n  > A quote in the item.\n", "An item."),
+    ("1. An item.\n\n   > A quote in the item.\n", "An item."),
+    ("- Outer.\n  - An item.\n\n    > A quote in the item.\n", "An item."),
+    ("- An item.\n\n  > A quote in the item.\n  >\n  > ```\n  > code\n  > ```\n", "An item."),
+  ] {
+    for scroll in [false, true] {
+      let painted = paint(md, 400.0, scroll);
+      let item_x = painted.x_of(item);
+      let [bar] = painted.bars[..] else { panic!("{md:?}: one bar, got {:?}", painted.bars) };
+      let quote_x = painted.x_of("A quote");
+      assert!(
+        (bar[0].x - item_x - bar_offset).abs() < 1.0,
+        "{md:?}, scroll {scroll}: the bar is at x {}, the item text at x {item_x}",
+        bar[0].x
+      );
+      assert!(
+        (quote_x - item_x - text_offset).abs() < 1.0,
+        "{md:?}, scroll {scroll}: the quote text is at x {quote_x}, the item text at x {item_x}"
+      );
+      assert_eq!(painted.code.len(), md.matches("```").count() / 2, "{md:?}, scroll {scroll}: the code blocks");
+      if let Some(code) = painted.code.first() {
+        assert!(
+          (code.min.x - quote_x).abs() < 1.0,
+          "{md:?}, scroll {scroll}: the code block is at x {}, the quote text at x {quote_x}",
+          code.min.x
+        );
+      }
+    }
+  }
+}

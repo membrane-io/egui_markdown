@@ -928,6 +928,11 @@ fn parse_into<'s>(s: &'s str, tokens: &mut Vec<Token<'s>>) {
   let mut list_stack: Vec<ListInfo> = Vec::new();
   // Items nest, so this counts the open items rather than holding a flag that an inner item would clear.
   let mut item_depth = 0usize;
+  // A quote lays out its blocks from its own left edge, so in a quote the items and the lists count from the
+  // quote: `item_depth` counts the items in the innermost quote, and `list_base` is the number of lists around
+  // that quote. Each open quote keeps the two counts of the text around it.
+  let mut list_base = 0usize;
+  let mut quote_stack: Vec<(usize, usize)> = Vec::new();
 
   let mut in_table = false;
   let mut table_alignments: Vec<Alignment> = Vec::new();
@@ -1166,7 +1171,7 @@ fn parse_into<'s>(s: &'s str, tokens: &mut Vec<Token<'s>>) {
       }
 
       Event::TaskListMarker(checked) => {
-        let indent_level = list_stack.len();
+        let indent_level = list_stack.len() - list_base;
         tokens.push(Token::TaskListMarker { checked, indent_level });
       }
 
@@ -1176,13 +1181,13 @@ fn parse_into<'s>(s: &'s str, tokens: &mut Vec<Token<'s>>) {
 
       Event::Start(tag) => match tag {
         // An HTML block shows as written, as a block of its own, like a paragraph.
-        Tag::Paragraph | Tag::HtmlBlock => start_text_block(tokens, item_depth, list_stack.len()),
+        Tag::Paragraph | Tag::HtmlBlock => start_text_block(tokens, item_depth, list_stack.len() - list_base),
         Tag::CodeBlock(code_block_kind) => {
           ensure_double_newline(tokens);
           if item_depth > 0 {
             // A code block in an item starts a row of its own, at the x of the item text, as a later
             // paragraph of the item does. A marker with no text sets that x.
-            tokens.push(Token::ListMarker { marker: CowStr::Borrowed(""), indent_level: list_stack.len() });
+            tokens.push(Token::ListMarker { marker: CowStr::Borrowed(""), indent_level: list_stack.len() - list_base });
           }
 
           current_code_language = match code_block_kind {
@@ -1204,7 +1209,7 @@ fn parse_into<'s>(s: &'s str, tokens: &mut Vec<Token<'s>>) {
           list_stack.push(ListInfo { is_ordered, number });
 
           if !is_last_token_list_marker(tokens) {
-            if list_stack.len() == 1 || matches!(tokens.last(), Some(Token::CodeBlock { .. })) {
+            if list_stack.len() - list_base == 1 || matches!(tokens.last(), Some(Token::CodeBlock { .. })) {
               ensure_double_newline(tokens);
             } else {
               ensure_newline(tokens);
@@ -1219,7 +1224,7 @@ fn parse_into<'s>(s: &'s str, tokens: &mut Vec<Token<'s>>) {
             ensure_newline(tokens);
           }
           item_depth += 1;
-          let indent_level = list_stack.len();
+          let indent_level = list_stack.len() - list_base;
           let marker: CowStr = if let Some(list_info) = list_stack.last_mut() {
             if list_info.is_ordered {
               let marker = format!("{}. ", list_info.number);
@@ -1263,6 +1268,14 @@ fn parse_into<'s>(s: &'s str, tokens: &mut Vec<Token<'s>>) {
           image_depth += 1;
         }
         Tag::BlockQuote(_) => {
+          if item_depth > 0 && !is_last_token_list_marker(tokens) {
+            // A quote in an item starts at the x of the item text, as a later paragraph of the item does. A marker
+            // with no text sets that x. The label renders the quote as a block, which starts a row of its own.
+            tokens.push(Token::ListMarker { marker: CowStr::Borrowed(""), indent_level: list_stack.len() - list_base });
+          }
+          quote_stack.push((item_depth, list_base));
+          item_depth = 0;
+          list_base = list_stack.len();
           tokens.push(Token::BlockquoteStart);
         }
         Tag::Table(alignments) => {
@@ -1334,6 +1347,7 @@ fn parse_into<'s>(s: &'s str, tokens: &mut Vec<Token<'s>>) {
         }
         TagEnd::BlockQuote(_) => {
           tokens.push(Token::BlockquoteEnd);
+          (item_depth, list_base) = quote_stack.pop().unwrap_or_default();
         }
         _ => {}
       },

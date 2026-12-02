@@ -17,7 +17,7 @@ use egui::epaint::text::ByteRangeExt as _;
 #[cfg(not(feature = "syntax_highlighting"))]
 use crate::layout::highlight_code;
 use crate::layout::{
-  build_layout, code_block_indent, needs_segmentation, section_for_char, CodeThemeArg, LayoutResult,
+  build_layout, item_block_indent, needs_segmentation, section_for_char, CodeThemeArg, LayoutResult,
 };
 #[cfg(feature = "syntax_highlighting")]
 use crate::layout::{scrolling_code_galley, StreamingCodeCache};
@@ -1016,7 +1016,7 @@ impl<'a> MarkdownLabel<'a> {
           // The empty marker that the parser puts before a code block in a list item gives the x of the
           // block. It is not text, so the flush leaves it out.
           let previous = i.checked_sub(1).filter(|&p| p >= text_start).map(|p| &tokens[p]);
-          let indent = code_block_indent(ui, previous, font, 0, style);
+          let indent = item_block_indent(ui, previous, font, 0, style);
           let text_end = if indent.is_some() { i - 1 } else { i };
           let had_content = text_start < text_end;
           self.flush_text_range(ui, tokens, font, color, text_start, text_end, style, revision, out);
@@ -1125,8 +1125,13 @@ impl<'a> MarkdownLabel<'a> {
           after_block(&mut i, &mut text_start, end, ui);
         }
         Token::BlockquoteStart => {
-          let had_content = text_start < i;
-          self.flush_text_range(ui, tokens, font, color, text_start, i, style, revision, out);
+          // The empty marker that the parser puts before a quote in a list item gives the x of the quote, as for a
+          // code block.
+          let previous = i.checked_sub(1).filter(|&p| p >= text_start).map(|p| &tokens[p]);
+          let item_indent = item_block_indent(ui, previous, font, 0, style);
+          let text_end = if item_indent.is_some() { i - 1 } else { i };
+          let had_content = text_start < text_end;
+          self.flush_text_range(ui, tokens, font, color, text_start, text_end, style, revision, out);
           before_block(had_content, ui);
 
           // Find the matching BlockquoteEnd.
@@ -1153,7 +1158,7 @@ impl<'a> MarkdownLabel<'a> {
 
           let indent = style.blockquote.indent_per_depth;
           let mut child_rect = ui.available_rect_before_wrap();
-          child_rect.min.x += indent;
+          child_rect.min.x += item_indent.unwrap_or(0.0) + indent;
 
           let mut child_ui = ui.new_child(UiBuilder::new().id_salt(self.id.with(("bq", i))).max_rect(child_rect));
           self.render_token_range(

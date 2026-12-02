@@ -76,6 +76,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The paragraphs of a footnote ran together on one row. Now each one starts a row, with the space between two
   paragraphs above it. ([#NN])
 - The rows that a task list item wraps onto started under its box, not under its text. ([#NN])
+- A quote in a list item had its bar at the left edge of the list, and its text and its code blocks at the x of the
+  item text past the bar. Now the quote starts at the x of the item text, as on GitHub, and a list or a code block
+  in it lays out from the edge of the quote. ([#NN])
 
 ## [0.2.0] - 2026-12-01
 

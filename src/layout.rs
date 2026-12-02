@@ -414,8 +414,8 @@ pub(crate) fn marker_layout(
 }
 
 /// The x of the item text, when `previous` is the empty [`Token::ListMarker`] that the parser puts
-/// before a code block in a list item. `None` for any other token.
-pub(crate) fn code_block_indent(
+/// before a code block or a quote in a list item. `None` for any other token.
+pub(crate) fn item_block_indent(
   ui: &Ui,
   previous: Option<&Token<'_>>,
   font_id: &FontId,
@@ -582,7 +582,7 @@ pub fn build_layout(
           let start_char = job.text.chars().count();
           // In a list item, every line starts at the x of the item text. The empty marker before the
           // block already moves the first line there.
-          let indent = code_block_indent(
+          let indent = item_block_indent(
             ui,
             token_index.checked_sub(1).map(|i| &tokens[i]),
             &font_id,
