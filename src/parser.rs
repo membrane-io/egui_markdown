@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 use std::ops::Range;
 
-use pulldown_cmark::{CowStr, Event, Options, Parser, Tag, TagEnd, TextMergeStream};
+use pulldown_cmark::{CowStr, Event, Options, Parser, Tag, TagEnd, TextMergeWithOffset};
 
 use crate::types::{Alignment, ImageLink, Markdown, TableData, Token, TokenStyle};
 
@@ -11,6 +11,19 @@ use crate::types::{Alignment, ImageLink, Markdown, TableData, Token, TokenStyle}
 struct ListInfo {
   is_ordered: bool,
   number: u64,
+  /// The delimiter after the number of an ordered item, `.` or `)`.
+  delimiter: char,
+}
+
+/// The delimiter of the ordered list marker at the start of `source`, after its indent and the quote markers before
+/// it: `)` for `1)`, and else `.`.
+fn ordered_delimiter(source: &str) -> char {
+  let marker = source.trim_start_matches([' ', '\t', '>']).trim_start_matches(|c: char| c.is_ascii_digit());
+  if marker.starts_with(')') {
+    ')'
+  } else {
+    '.'
+  }
 }
 
 fn trim_end_newlines<'s>(s: CowStr<'s>) -> CowStr<'s> {
@@ -919,7 +932,7 @@ fn parse_into<'s>(s: &'s str, tokens: &mut Vec<Token<'s>>) {
   options.insert(Options::ENABLE_FOOTNOTES);
   options.insert(Options::ENABLE_TASKLISTS);
 
-  let parser = TextMergeStream::new(Parser::new_ext(s, options));
+  let parser = TextMergeWithOffset::new(Parser::new_ext(s, options).into_offset_iter());
 
   let mut current_style = TokenStyle::default();
   let mut link: Option<OpenLink> = None;
@@ -956,7 +969,7 @@ fn parse_into<'s>(s: &'s str, tokens: &mut Vec<Token<'s>>) {
   let is_last_token_list_marker =
     |tokens: &[Token]| -> bool { matches!(tokens.last(), Some(Token::ListMarker { .. })) };
 
-  for event in parser {
+  for (event, range) in parser {
     // In a table, the tokens go into the current cell.
     if in_table {
       match &event {
@@ -1224,7 +1237,9 @@ fn parse_into<'s>(s: &'s str, tokens: &mut Vec<Token<'s>>) {
         Tag::List(start) => {
           let is_ordered = start.is_some();
           let number = start.unwrap_or(1);
-          list_stack.push(ListInfo { is_ordered, number });
+          // pulldown-cmark does not give the delimiter, so it comes from the marker of the first item.
+          let delimiter = ordered_delimiter(&s[range.start..]);
+          list_stack.push(ListInfo { is_ordered, number, delimiter });
 
           if !is_last_token_list_marker(tokens) {
             if list_stack.len() - list_base == 1 || matches!(tokens.last(), Some(Token::CodeBlock { .. })) {
@@ -1245,7 +1260,7 @@ fn parse_into<'s>(s: &'s str, tokens: &mut Vec<Token<'s>>) {
           let indent_level = list_stack.len() - list_base;
           let marker: CowStr = if let Some(list_info) = list_stack.last_mut() {
             if list_info.is_ordered {
-              let marker = format!("{}. ", list_info.number);
+              let marker = format!("{}{} ", list_info.number, list_info.delimiter);
               list_info.number += 1;
               CowStr::Boxed(marker.into())
             } else {
@@ -1795,6 +1810,22 @@ mod tests {
     if let Token::ListMarker { marker, .. } = markers[1] {
       assert_eq!(marker.as_ref(), "2. ");
     }
+  }
+
+  /// The markers with text of `md`.
+  fn markers(md: &str) -> Vec<String> {
+    let tokens = parse(md).tokens;
+    tokens.iter().filter(|t| t.is_list_marker() && !t.text().is_empty()).map(|t| t.text().to_owned()).collect()
+  }
+
+  /// An ordered list keeps the delimiter of its source, `.` or `)`, as on GitHub.
+  #[test]
+  fn an_ordered_list_keeps_its_delimiter() {
+    assert_eq!(markers("1) One\n2) Two\n"), ["1) ", "2) "]);
+    assert_eq!(markers("7) Seven\n\n8) Eight\n"), ["7) ", "8) "]);
+    assert_eq!(markers("> 1) In a quote\n"), ["1) "]);
+    assert_eq!(markers("- Outer\n  1) Inner\n  2) Inner\n- Outer\n"), ["• ", "1) ", "2) ", "• "]);
+    assert_eq!(markers("1. Dot\n\n1) Paren\n"), ["1. ", "1) "]);
   }
 
   #[test]

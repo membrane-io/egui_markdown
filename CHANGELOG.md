@@ -82,6 +82,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A quote or a code block on the line of a list marker, as in `- > quote` or `` - ```bash ``, put the bullet on a
   row of its own above the block. Now the bullet is on the row of the first line of the block, left of the block,
   as on GitHub. ([#NN])
+- An ordered list with `)` delimiters, as in `1)`, showed `1.`. Now its markers keep the delimiter of the source.
+  ([#NN])
 
 ## [0.2.0] - 2026-12-01
 
