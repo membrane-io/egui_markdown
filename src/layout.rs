@@ -527,6 +527,8 @@ pub fn build_layout(
   let mut hr_positions: Vec<usize> = Vec::new();
   let mut task_boxes: Vec<(usize, bool, f32)> = Vec::new();
   let mut inline_widget_spans: Vec<(usize, usize, usize, FontId)> = Vec::new();
+  // The section of the last list marker, whose wrap indent applies to its item.
+  let mut marker_section: Option<usize> = None;
 
   // Every section in the label font, a blank row included, has the body row height.
   let body_line_height = section_line_height(ui, &font_id, style.line_height_ratio * font_id.size);
@@ -644,6 +646,7 @@ pub fn build_layout(
         section_to_token.push(token_index);
 
         // The marker holds the first character of the item, so its wrap indent applies to the whole item.
+        marker_section = Some(job.sections.len());
         push_section_with_wrap_indent(&mut job, marker.as_ref(), 0.0, text_start, marker_format);
         section_to_token.push(token_index);
 
@@ -708,6 +711,14 @@ pub fn build_layout(
         });
         // The placeholder is in the center of the slot. The leading space of the next " " ends the slot.
         let margin = ((side - width) / 2.0).max(0.0);
+        // The rows that the item wraps onto start at its text, after the slot and the " ". The marker holds the
+        // first character of the item, so its wrap indent applies to the whole item.
+        if token_index.checked_sub(1).is_some_and(|i| tokens[i].is_list_marker()) {
+          let space = ui.ctx().fonts_mut(|f| f.glyph_width(&font_id, ' '));
+          if let Some(marker) = marker_section.and_then(|index| job.sections.get_mut(index)) {
+            marker.wrap_indent += 2.0 * margin + width + space;
+          }
+        }
         task_boxes.push((job.text.chars().count(), *checked, scale));
         push_section(&mut job, placeholder, margin, format);
         section_to_token.push(token_index);

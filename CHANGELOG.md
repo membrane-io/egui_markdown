@@ -75,6 +75,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ([#NN])
 - The paragraphs of a footnote ran together on one row. Now each one starts a row, with the space between two
   paragraphs above it. ([#NN])
+- The rows that a task list item wraps onto started under its box, not under its text. ([#NN])
 
 ## [0.2.0] - 2026-12-01
 

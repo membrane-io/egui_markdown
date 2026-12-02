@@ -8,6 +8,8 @@ use egui_markdown::MarkdownLabel;
 struct PaintedRow {
   text: String,
   rect: Rect,
+  /// X of each glyph.
+  xs: Vec<f32>,
 }
 
 /// What the label paints for a document.
@@ -33,6 +35,21 @@ impl Painted {
   #[track_caller]
   fn gap(&self, above: &str, below: &str) -> f32 {
     self.row(below).rect.top() - self.row(above).rect.bottom()
+  }
+
+  /// The x of the first glyph of `needle` in its row.
+  #[track_caller]
+  fn x_of(&self, needle: &str) -> f32 {
+    let row = self.row(needle);
+    let at = row.text.find(needle).unwrap();
+    row.xs[row.text[..at].chars().count()]
+  }
+
+  /// The row after the first row that holds `needle`.
+  #[track_caller]
+  fn row_after(&self, needle: &str) -> &PaintedRow {
+    let index = self.rows.iter().position(|row| row.text.contains(needle)).unwrap();
+    &self.rows[index + 1]
   }
 }
 
@@ -61,6 +78,7 @@ fn paint(md: &str, width: f32, scroll_code_blocks: bool) -> Painted {
           painted.rows.push(PaintedRow {
             text: row.glyphs.iter().map(|g| g.chr).collect(),
             rect: row.rect().translate(t.pos.to_vec2()),
+            xs: row.glyphs.iter().map(|g| t.pos.x + row.pos.x + g.pos.x).collect(),
           });
         }
       }
@@ -94,4 +112,22 @@ fn the_paragraphs_of_a_footnote_have_the_space_between_paragraphs() {
   assert!(!painted.row("The first paragraph.").text.contains("second"), "the second paragraph starts a row");
   let between = painted.gap("The first paragraph.", "The second paragraph.");
   assert!((between - gap).abs() < 0.5, "the paragraphs are {between} apart, two paragraphs {gap}");
+}
+
+/// The rows that a task item wraps onto start at the x of its text, after the box, as the rows of an item without a
+/// box do.
+#[test]
+fn a_wrapped_task_item_lines_up_with_its_text() {
+  let md = "- [ ] A task with text that is long enough to wrap onto a second row\n- [x] Done\n";
+  let painted = paint(md, 260.0, false);
+  let text_x = painted.x_of("A task");
+  let wrapped = painted.row_after("A task");
+  assert!(!wrapped.text.contains("Done"), "the task wraps, the rows: {:?}", wrapped.text);
+  // egui rounds the x of each glyph to a pixel.
+  assert!(
+    (wrapped.xs[0] - text_x).abs() < 1.0,
+    "the wrapped row {:?} starts at x {}, and the text of the task at x {text_x}",
+    wrapped.text,
+    wrapped.xs[0]
+  );
 }
