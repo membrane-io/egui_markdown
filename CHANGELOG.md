@@ -76,6 +76,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `calculate_size` then measured the shorter height. The label now paints an inline widget in a child `Ui` that
   allocates no space, so the paragraph has the height of its text, in and out of the view. A
   `LinkHandler::paint_inline_widget` that allocates space in its `Ui` no longer makes the label taller. ([#NN])
+- An image that failed to load, which shows its alt text, took the available height of egui's default fit, so below
+  the view in a scroll area it was 0 high, and its height depended on where it was. It now has the size of its
+  alt text in each place, as a loaded image has its own size. ([#NN])
 
 ## [0.2.0] - 2026-12-01
 

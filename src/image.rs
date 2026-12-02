@@ -1,5 +1,6 @@
 use egui::load::{SizedTexture, TexturePoll};
-use egui::{Ui, Vec2};
+use egui::text::{LayoutJob, TextFormat, TextWrapping};
+use egui::{Align, Color32, Ui, Vec2};
 
 use crate::link::{ImageLoad, LinkHandler};
 use crate::types::ImageLink;
@@ -162,13 +163,28 @@ pub(crate) fn sized_image<'a>(ui: &Ui, url: &'a str, alt: &str, size: Vec2) -> e
 }
 
 /// The image at `url` that failed to load, which shows its alt text after a warning sign, at the size of the text,
-/// at most `max_width` wide, as with the default fit of [`egui::Image`].
+/// at most `max_width` wide.
 ///
-/// [`sized_image`] would show the warning sign alone in a [`LOADING_SIDE`] square. The loader of an SVG is asked
-/// for no more than a `max_width` square, no larger than a texture can be, in case it loads at another size.
+/// [`sized_image`] would show the warning sign alone in a [`LOADING_SIDE`] square. With the default fit of
+/// [`egui::Image`], the text would be at most as high as the available height, which is 0 below the view in a
+/// scroll area, so the image takes the exact size of the text, as a loaded image takes its own size.
 pub(crate) fn failed_image<'a>(ui: &Ui, url: &'a str, alt: &str, max_width: f32) -> egui::Image<'a> {
-  let side = max_width.min(max_texture_side(ui));
-  with_alt_text(egui::Image::new(url).max_size(Vec2::splat(side)), alt)
+  let size = failed_image_size(ui, alt, max_width);
+  with_alt_text(egui::Image::new(url).fit_to_exact_size(size).maintain_aspect_ratio(false), alt)
+}
+
+/// The size of the text that egui shows in place of an image that failed to load: a warning sign and the alt text,
+/// on one row truncated to `max_width`, in the body font. The job is the one that egui lays out to paint it.
+fn failed_image_size(ui: &Ui, alt: &str, max_width: f32) -> Vec2 {
+  let font_id = egui::TextStyle::Body.resolve(ui.style());
+  let mut job =
+    LayoutJob { wrap: TextWrapping::truncate_at_width(max_width), halign: Align::Center, ..Default::default() };
+  job.append("⚠️", 0.0, TextFormat::simple(font_id.clone(), Color32::PLACEHOLDER));
+  if !alt.is_empty() {
+    job.append(alt, ui.spacing().item_spacing.x, TextFormat::simple(font_id, Color32::PLACEHOLDER));
+  }
+  let size = ui.fonts_mut(|f| f.layout_job(job)).size();
+  Vec2::new(size.x.min(max_width), size.y)
 }
 
 /// A screen reader reads the alt text, and an image that fails to load shows it in place of the image.

@@ -54,6 +54,9 @@ enum Place {
   Width(f32),
   /// A vertical `ScrollArea` of this height on the screen.
   ScrollArea(f32),
+  /// A vertical `ScrollArea` of this height on the screen, with the label 1000 points below its top, out of the
+  /// view.
+  BelowTheView(f32),
 }
 
 /// The size that `show` gives the label of `text` in `place`, and the size that `calculate_size` measures there, on
@@ -79,6 +82,12 @@ fn sizes_by_frame(ctx: &Context, text: &str, place: Place, hug_content: bool) ->
         }
         Place::ScrollArea(height) => {
           egui::ScrollArea::vertical().max_height(height).show(&mut child, add);
+        }
+        Place::BelowTheView(height) => {
+          egui::ScrollArea::vertical().max_height(height).show(&mut child, |ui| {
+            ui.add_space(1000.0);
+            add(ui);
+          });
         }
       }
     });
@@ -420,6 +429,19 @@ fn an_image_that_fails_to_load_shows_its_alt_text() {
   for text in unsized_images("does-not-exist.png") {
     let size = shown_size(&ctx, &text, Place::Screen);
     assert!(size.x > 24.0 && size.y < 24.0, "{text:?}: {size:?}");
+  }
+}
+
+/// An image that fails to load has the size of its alt text in each place, also below the view in a scroll area,
+/// where egui would give it the available height, which is 0 there. `calculate_size` measures the same size.
+#[test]
+fn an_image_that_fails_to_load_has_its_size_below_the_view() {
+  let ctx = image_context(1.0);
+  for text in unsized_images("does-not-exist.png") {
+    let on_screen = shown_size(&ctx, &text, Place::Screen);
+    for place in [Place::ScrollArea(10.0), Place::BelowTheView(400.0)] {
+      assert_eq!(shown_size(&ctx, &text, place), on_screen, "{text:?} in {place:?}");
+    }
   }
 }
 
