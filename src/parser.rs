@@ -410,7 +410,8 @@ impl<'s> FenceScan<'s> {
       if matched == self.containers.len() {
         let body = &line[at..];
         let len = body.len() - body.trim_start_matches(fence.marker).len();
-        if !body.is_empty() && column - base < 4 && len >= fence.len && body[len..].trim().is_empty() {
+        // pulldown-cmark takes only spaces after a closing run, as the scan does.
+        if !body.is_empty() && column - base < 4 && len >= fence.len && body[len..].trim_matches(' ').is_empty() {
           self.open = None;
         }
         return true;
@@ -3292,6 +3293,17 @@ End [![z ![n](u7) w](u5)](t5).
   fn a_label_with_a_non_ascii_space_streams_as_a_full_parse() {
     assert_streams("[foo bar]: /a\n\nUse [foo\u{a0}bar].\n\nMore.\n\n[foo\u{a0}bar]: /b\n");
     assert_streams("[foo\u{b}bar]: /a\n\nUse [foo bar].\n\nMore.\n\n[foo bar]: /b\n");
+  }
+
+  /// Heal closes a fence only with a run that pulldown-cmark takes as a closing fence: spaces may follow it, but not
+  /// a tab or a no-break space.
+  #[test]
+  fn heal_takes_a_run_with_a_tab_after_it_as_code() {
+    for (md, code) in [("```\na\n```  ", "a"), ("```\na\n```\t", "a\n```\t"), ("```\na\n```\u{a0}", "a\n```\u{a0}")] {
+      let healed = heal(md);
+      assert_eq!(healed == md, code == "a", "{md:?} heals to {healed:?}");
+      assert_eq!(code_blocks(&healed), [(code.to_owned(), None)], "{healed:?}");
+    }
   }
 
   /// `head` and then paragraphs, and the number of frames after `head` that the incremental parse kept the tokens
