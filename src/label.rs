@@ -259,9 +259,9 @@ fn hash_code_block_context(
   hasher.finish()
 }
 
-/// The measured height of a block, and the keys it is valid for.
+/// The measured size of a block, and the keys it is valid for.
 #[derive(Clone, Copy)]
-struct BlockHeight {
+struct BlockSize {
   /// The parse generation and the frame key when the block was last measured or culled. While
   /// [`Revision::unchanged`] holds, the block is the same, and the label skips `block_hash`.
   generation: u64,
@@ -271,19 +271,22 @@ struct BlockHeight {
   /// The available width when the block was measured. The height of an image that shrinks to the width
   /// depends on it.
   width: f32,
+  /// The width from the left edge of the available space to the right edge of the block. An image or a table
+  /// can be narrower than the available width.
+  block_width: f32,
   height: f32,
 }
 
-/// The cached height of the block at token `index`, when it is still valid at the available `width`.
-fn cached_block_height(
+/// The cached size of the block at token `index`, when it is still valid at the available `width`.
+fn cached_block_size(
   ui: &Ui,
   block_sz_id: Id,
   revision: Revision,
   index: usize,
   width: f32,
   block_hash: impl FnOnce() -> u64,
-) -> Option<f32> {
-  let cached = ui.data(|d| d.get_temp::<BlockHeight>(block_sz_id))?;
+) -> Option<Vec2> {
+  let cached = ui.data(|d| d.get_temp::<BlockSize>(block_sz_id))?;
   let valid = cached.width == width
     && (revision.unchanged(cached.generation, cached.frame_key, index + 1)
       || (cached.frame_key == revision.frame_key && cached.block_hash == block_hash()));
@@ -291,14 +294,17 @@ fn cached_block_height(
     return None;
   }
   if cached.generation != revision.generation {
-    ui.data_mut(|d| d.insert_temp(block_sz_id, BlockHeight { generation: revision.generation, ..cached }));
+    ui.data_mut(|d| d.insert_temp(block_sz_id, BlockSize { generation: revision.generation, ..cached }));
   }
-  Some(cached.height)
+  Some(Vec2::new(cached.block_width, cached.height))
 }
 
-/// Allocate the space of a block outside the view, from its cached height, and return `true`. Return `false`
-/// when the block is in the view or has no valid height. The space has the current available width, so a
-/// panel that shrinks does not keep the width of an earlier frame.
+/// Allocate the space of a block outside the view, from its cached size, and return `true`. Return `false`
+/// when the block is in the view or has no valid size. The size is valid only at the available width that the
+/// block was measured at, so a panel that shrinks does not keep the width of an earlier frame. A block narrower
+/// than the available width keeps its width, so that a label that hugs its content, and `calculate_size`, which
+/// culls each block that it knows, measure it as `show` shows it. The block is in the view when the space across
+/// the available width is.
 fn try_cull_block(
   ui: &mut Ui,
   out: &mut Rendered,
@@ -307,12 +313,13 @@ fn try_cull_block(
   index: usize,
   block_hash: impl FnOnce() -> u64,
 ) -> bool {
-  let Some(cached_height) = cached_block_height(ui, block_sz_id, revision, index, ui.available_width(), block_hash)
-  else {
+  let Some(size) = cached_block_size(ui, block_sz_id, revision, index, ui.available_width(), block_hash) else {
     return false;
   };
-  let size = Vec2::new(ui.available_width(), cached_height);
-  let est_rect = Rect::from_min_size(ui.available_rect_before_wrap().min, size);
+  // The test for the view takes the whole available width. A block narrower than that, such as the spinner of an
+  // image that loads, can be out of a view that scrolls sideways while the space after it is in the view, and
+  // a culled image would never see its texture load.
+  let est_rect = Rect::from_min_size(ui.available_rect_before_wrap().min, Vec2::new(ui.available_width(), size.y));
   if ui.is_rect_visible(est_rect) {
     return false;
   }
@@ -320,16 +327,23 @@ fn try_cull_block(
   true
 }
 
-fn cache_block_height(
+/// Cache the size of the block at token `index`, which starts at `before` and shows in `rect`.
+fn cache_block_size(
   ui: &mut Ui,
   block_sz_id: Id,
   revision: Revision,
   index: usize,
   block_hash: impl FnOnce() -> u64,
-  before_y: f32,
+  before: Pos2,
+  rect: Rect,
 ) {
-  let height = ui.min_rect().bottom() - before_y;
-  let cached = ui.data(|d| d.get_temp::<BlockHeight>(block_sz_id));
+  let height = ui.min_rect().bottom() - before.y;
+  // This assumes a left-aligned Ui. In a Ui that centers its content or aligns it to the right, the width runs
+  // from the left edge of the available space to the right edge of the block, which is wider than the block, and a
+  // justified Ui stretches the space that a culled block allocates to the available width. Then a block can
+  // measure wider than it shows, up to the available width, as it did when a culled block took the available width.
+  let block_width = (rect.right() - before.x).max(0.0);
+  let cached = ui.data(|d| d.get_temp::<BlockSize>(block_sz_id));
   let block_hash = match cached {
     Some(cached) if revision.unchanged(cached.generation, cached.frame_key, index + 1) => cached.block_hash,
     _ => block_hash(),
@@ -337,7 +351,10 @@ fn cache_block_height(
   let frame_key = revision.frame_key;
   let width = ui.available_width();
   ui.data_mut(|d| {
-    d.insert_temp(block_sz_id, BlockHeight { generation: revision.generation, frame_key, block_hash, width, height })
+    d.insert_temp(
+      block_sz_id,
+      BlockSize { generation: revision.generation, frame_key, block_hash, width, block_width, height },
+    )
   });
 }
 
@@ -725,6 +742,14 @@ impl<'a> MarkdownLabel<'a> {
   /// little. The width is the width of the content, as with [`Self::hug_content`], so a caller can size a
   /// button or a chip to the text. A scrolling code block fills the available width, so a document with
   /// one measures that wide.
+  ///
+  /// The width is exact in a left-aligned [`Ui`]. In a `Ui` that centers its content, aligns it to the
+  /// right or justifies it, an image or a table narrower than the available width can measure wider than it
+  /// shows, up to the available width.
+  ///
+  /// The measure culls each block whose size it knows, so it does not see an image that loads after the
+  /// label first showed it. With a `show` on each frame, the measure takes the size of the loaded image a
+  /// frame after `show` shows it. Without a `show`, it keeps the size of the image while it loaded.
   pub fn calculate_size(&self, ui: &mut Ui) -> Vec2 {
     let measure_id = self.id.with("calculate_size");
     let mut out = Rendered::new();
@@ -960,7 +985,7 @@ impl<'a> MarkdownLabel<'a> {
             after_block(&mut i, &mut text_start, end, ui);
             continue;
           }
-          let before_y = ui.available_rect_before_wrap().min.y;
+          let before = ui.available_rect_before_wrap().min;
           let (rect, link_clicked) = table::show_table(
             ui,
             self.id.with(("table", i)),
@@ -973,7 +998,7 @@ impl<'a> MarkdownLabel<'a> {
           );
           out.add(rect);
           out.link_clicked |= link_clicked;
-          cache_block_height(ui, block_sz_id, revision, i, || hash_block(&tokens[i], style, font), before_y);
+          cache_block_size(ui, block_sz_id, revision, i, || hash_block(&tokens[i], style, font), before, rect);
           i += 1;
           text_start = i;
           after_block(&mut i, &mut text_start, end, ui);
@@ -994,7 +1019,7 @@ impl<'a> MarkdownLabel<'a> {
             after_block(&mut i, &mut text_start, end, ui);
             continue;
           }
-          let before_y = ui.available_rect_before_wrap().min.y;
+          let before = ui.available_rect_before_wrap().min;
           let show = |ui: &mut Ui| {
             render_code_block(
               ui,
@@ -1019,7 +1044,7 @@ impl<'a> MarkdownLabel<'a> {
             show(ui)
           };
           out.add(rect);
-          cache_block_height(ui, block_sz_id, revision, i, || hash_block(&tokens[i], style, font), before_y);
+          cache_block_size(ui, block_sz_id, revision, i, || hash_block(&tokens[i], style, font), before, rect);
           i += 1;
           text_start = i;
           after_block(&mut i, &mut text_start, end, ui);
@@ -1035,14 +1060,17 @@ impl<'a> MarkdownLabel<'a> {
             after_block(&mut i, &mut text_start, end, ui);
             continue;
           }
-          let before_y = ui.available_rect_before_wrap().min.y;
+          let before = ui.available_rect_before_wrap().min;
           let load = crate::image::image_load(self.link_handler, url);
-          if load == ImageLoad::Load {
-            let image = if width.is_some() || height.is_some() {
-              let size = crate::image::image_size(ui, url, *width, *height, ui.available_width());
-              crate::image::sized_image(url, alt, size)
+          let rect = if load == ImageLoad::Load {
+            // An image without a size shows at the size of its texture, as in a browser, and a smaller square while it
+            // loads. An image that fails to load shows its alt text.
+            let max_width = ui.available_width();
+            let image = if width.is_some() || height.is_some() || !crate::image::failed_to_load(ui, url, max_width) {
+              let size = crate::image::image_size(ui, url, *width, *height, max_width);
+              crate::image::sized_image(ui, url, alt, size)
             } else {
-              crate::image::unsized_image(url, alt, ui.available_width())
+              crate::image::failed_image(ui, url, alt, max_width)
             };
             let (response, clicked) = crate::image::add_image(
               ui,
@@ -1053,17 +1081,18 @@ impl<'a> MarkdownLabel<'a> {
               self.link_handler,
               self.interactable,
             );
-            out.add(response.rect);
             out.link_clicked |= clicked;
+            response.rect
           } else if load == ImageLoad::Text && link.is_none() {
             // The handler shows the image as text: no link, and no other method of the handler sees the URL.
-            self.image_text(ui, out, font, color, alt, url);
+            self.image_text(ui, font, color, alt, url)
           } else {
             // Without the `images` feature, or when the link handler does not load the image, the image is a link.
             // An image in a link is part of the link, also for `ImageLoad::Text`.
-            self.image_link(ui, out, font, alt, url, title.as_deref(), link.as_deref());
-          }
-          cache_block_height(ui, block_sz_id, revision, i, || hash_block(&tokens[i], style, font), before_y);
+            self.image_link(ui, out, font, alt, url, title.as_deref(), link.as_deref())
+          };
+          out.add(rect);
+          cache_block_size(ui, block_sz_id, revision, i, || hash_block(&tokens[i], style, font), before, rect);
           i += 1;
           text_start = i;
           after_block(&mut i, &mut text_start, end, ui);
@@ -1157,8 +1186,8 @@ impl<'a> MarkdownLabel<'a> {
     self.flush_text_range(ui, tokens, font, color, text_start, end, style, revision, out);
   }
 
-  /// Show an image that the label does not load as a link with the text of [`crate::image::image_link_text`]. The
-  /// link goes where [`crate::image::image_link_target`] says.
+  /// Show an image that the label does not load as a link with the text of [`crate::image::image_link_text`], and
+  /// return its rect. The link goes where [`crate::image::image_link_target`] says.
   #[allow(clippy::too_many_arguments)]
   fn image_link(
     &self,
@@ -1169,13 +1198,13 @@ impl<'a> MarkdownLabel<'a> {
     url: &str,
     title: Option<&str>,
     link: Option<&crate::types::ImageLink<'_>>,
-  ) {
+  ) -> Rect {
     let text = crate::image::image_link_text(alt, url, link);
     let rich_text = egui::RichText::new(text).font(font.clone());
     if self.interactable {
       let (href, title, handler) = crate::image::image_link_target(url, title, link, self.link_handler);
       let mut response = ui.link(rich_text);
-      out.add(response.rect);
+      let rect = response.rect;
       if let Some(tooltip) = crate::layout::link_tooltip(ui, handler, href, title) {
         response = response.on_hover_text_at_pointer(tooltip);
       }
@@ -1184,20 +1213,22 @@ impl<'a> MarkdownLabel<'a> {
         crate::layout::open_link(ui, &response, handler, text, href);
       }
       out.link_clicked |= clicked;
+      rect
     } else {
       // A label that is not interactable shows the link in the color of a link, with no hover and no click,
       // as a link in the text.
       let label = egui::Label::new(rich_text.color(ui.visuals().hyperlink_color));
-      out.add(ui.add(label.sense(Sense::hover()).selectable(false)).rect);
+      ui.add(label.sense(Sense::hover()).selectable(false)).rect
     }
   }
 
-  /// Show an image that the label does not load, for [`ImageLoad::Text`], as plain text: its alt text, or its URL
-  /// when the alt text is empty. The text has no hover and no click, and does not reach the link handler.
-  fn image_text(&self, ui: &mut Ui, out: &mut Rendered, font: &FontId, color: Color32, alt: &str, url: &str) {
+  /// Show an image that the label does not load, for [`ImageLoad::Text`], as plain text, and return its rect: its alt
+  /// text, or its URL when the alt text is empty. The text has no hover and no click, and does not reach the link
+  /// handler.
+  fn image_text(&self, ui: &mut Ui, font: &FontId, color: Color32, alt: &str, url: &str) -> Rect {
     let text = crate::image::image_link_text(alt, url, None);
     let label = egui::Label::new(egui::RichText::new(text).font(font.clone()).color(color));
-    out.add(ui.add(label.sense(Sense::hover()).selectable(false)).rect);
+    ui.add(label.sense(Sense::hover()).selectable(false)).rect
   }
 
   /// Render the tokens `start..end`, which hold no block, as one galley.
@@ -1236,7 +1267,10 @@ impl<'a> MarkdownLabel<'a> {
     let wrap = self.resolve_wrap(ui);
     let max_width = wrap.max_width;
     let cache_id = self.id.with(("flush", start));
-    let size_cache_id = self.id.with(("flush_sz", start));
+    // The text of a label that does not hug its content takes the available width in `show`, and the width of the
+    // text in `calculate_size`, so each keeps its own size.
+    let hugs = self.hug_content || !ui.is_visible();
+    let size_cache_id = self.id.with(("flush_sz", start, hugs));
     // While the revision vouches for the tokens of the range, the cached entry knows their hash, and
     // hashing them again on every frame would make each frame cost O(document).
     let cached = ui.data(|d| d.get_temp::<CachedFlushRange>(cache_id));
@@ -1955,27 +1989,35 @@ mod tests {
     }
   }
 
-  /// A block's cached height stays valid while text elsewhere in the document changes, as it does on
+  /// A block's cached size stays valid while text elsewhere in the document changes, as it does on
   /// every delta of a streamed reply, so the block stays culled. A change to the block itself drops it.
   #[test]
-  fn a_block_height_outlives_changes_elsewhere_in_the_document() {
+  fn a_block_size_outlives_changes_elsewhere_in_the_document() {
     let mut checked = false;
     egui::__run_test_ui(|ui| {
       let id = Id::NULL.with("block");
       let revision = |generation, kept_from| Revision { generation, kept_from, frame_key: 7 };
-      let block = BlockHeight { generation: 1, frame_key: 7, block_hash: 10, width: 300.0, height: 42.0 };
+      let block =
+        BlockSize { generation: 1, frame_key: 7, block_hash: 10, width: 300.0, block_width: 120.0, height: 42.0 };
       ui.data_mut(|d| d.insert_temp(id, block));
       let no_hash = || panic!("the revision vouches for the block");
 
-      assert_eq!(cached_block_height(ui, id, revision(1, None), 5, 300.0, no_hash), Some(42.0), "nothing was parsed");
+      assert_eq!(
+        cached_block_size(ui, id, revision(1, None), 5, 300.0, no_hash),
+        Some(Vec2::new(120.0, 42.0)),
+        "nothing was parsed"
+      );
       // Parse 2 kept the first 20 tokens of parse 1, and the block is token 5.
-      assert_eq!(cached_block_height(ui, id, revision(2, Some((1, 20))), 5, 300.0, no_hash), Some(42.0));
+      assert_eq!(
+        cached_block_size(ui, id, revision(2, Some((1, 20))), 5, 300.0, no_hash),
+        Some(Vec2::new(120.0, 42.0))
+      );
       // Parse 3 kept only 3 tokens, so the label hashes the block, which did not change.
-      assert_eq!(cached_block_height(ui, id, revision(3, Some((2, 3))), 5, 300.0, || 10), Some(42.0));
-      assert_eq!(cached_block_height(ui, id, revision(4, None), 5, 300.0, || 11), None, "the block changed");
+      assert_eq!(cached_block_size(ui, id, revision(3, Some((2, 3))), 5, 300.0, || 10), Some(Vec2::new(120.0, 42.0)));
+      assert_eq!(cached_block_size(ui, id, revision(4, None), 5, 300.0, || 11), None, "the block changed");
       let other_style = Revision { frame_key: 8, ..revision(3, None) };
-      assert_eq!(cached_block_height(ui, id, other_style, 5, 300.0, || 10), None, "the style changed");
-      assert_eq!(cached_block_height(ui, id, revision(3, None), 5, 600.0, || 10), None, "the width changed");
+      assert_eq!(cached_block_size(ui, id, other_style, 5, 300.0, || 10), None, "the style changed");
+      assert_eq!(cached_block_size(ui, id, revision(3, None), 5, 600.0, || 10), None, "the width changed");
       checked = true;
     });
     assert!(checked);

@@ -48,8 +48,8 @@ the text misses all caches on each frame.
 |-------|----|-----|----------|
 | `CachedMarkdownLayout` | `id.with("md_cache")` | `hash_text`: the text, the frame key, `max_rows` and `scroll_code_blocks` | The parse, and on the whole-document path the layout. On the segmented path it holds no layout. |
 | `CachedFlushRange` | `id.with(("flush", start))` | `hash_flush_context`: the tokens of the range and the frame key | The layout of one range of text on the segmented path. |
-| Segment size | `id.with(("flush_sz", start))` | The `CachedFlushRange` key, the wrap width and the break flag | Layout and paint of a range outside the view. |
-| `BlockHeight` | `id.with(("block_sz", index))` | `hash_block` (the token, the style and the font), the frame key and the available width | Render and paint of a table, an image or a scrolling code block outside the view. |
+| Segment size | `id.with(("flush_sz", start, hugs))`, where `hugs` is whether the text takes the width of its content, as in `calculate_size`, or the available width | The `CachedFlushRange` key, the wrap width and the break flag | Layout and paint of a range outside the view. |
+| `BlockSize` | `id.with(("block_sz", index))` | `hash_block` (the token, the style and the font), the frame key and the available width | Render and paint of a table, an image or a scrolling code block outside the view. |
 | `StreamingCodeCache` | `id.with(("code_block", index)).with("code_galley")` | The language, the code font size, dark mode, `pixels_per_point`, the code theme and the fonts epoch, and then the source | Syntect highlighting of a scrolling code block. |
 | `FontsEpoch` | `Id::unique` of the viewport id | none | Nothing. It holds the fonts epoch of the viewport, which the frame key and the code block keys hold. |
 
