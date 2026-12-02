@@ -70,6 +70,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `calculate_size` measured the same wrong height. Now the label does not cull a block with an image that loads,
   and the image takes its size when it loads. The label lays out that block on each frame until the image loads,
   and culls it again after. ([#64])
+- Heal did not find a fence in a quote, as in `` > ```rust ``. While the reply streamed, the code block went away
+  when its fence arrived, and each line of its code showed a backtick at its end. Heal now follows quotes, nested
+  quotes and list items in quotes, and closes the fence with the quote markers of its opening line. ([#NN])
 
 ## [0.2.0] - 2026-12-01
 

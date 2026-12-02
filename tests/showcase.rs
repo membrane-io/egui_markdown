@@ -136,22 +136,6 @@ fn code_blocks_in_lists(md: &str) -> Vec<(usize, String)> {
   blocks
 }
 
-/// Whether `md` ends in a code block in a quote: a fence in a quote that is still open, or that closes on the last
-/// line.
-fn ends_in_a_code_block_in_a_quote(md: &str) -> bool {
-  let mut quotes = 0;
-  let mut ends_in_quote = false;
-  for (event, range) in Parser::new(md).into_offset_iter() {
-    match event {
-      Event::Start(Tag::BlockQuote(_)) => quotes += 1,
-      Event::End(TagEnd::BlockQuote(_)) => quotes -= 1,
-      Event::Start(Tag::CodeBlock(_)) => ends_in_quote = quotes > 0 && range.end >= md.trim_end().len(),
-      _ => {}
-    }
-  }
-  ends_in_quote
-}
-
 /// Whether the heal test checks the prefix that ends at `end`. A code block appears, goes away or moves into or out
 /// of a list only when one of these characters arrives: a backtick or a tilde of a fence, a newline, a space of
 /// indent, a quote marker, a list marker and its space, or the first character of a line after its indent and
@@ -168,24 +152,15 @@ fn heal_checks(prefix: &str) -> bool {
 /// pulldown-cmark finds in the prefix, where the end of the text closes an open fence: no code block goes away,
 /// moves out of its list, or gains text.
 ///
-/// Heal does not find a fence in a quote, as in `> ```rust`, so the test skips a prefix that ends in one.
-/// `known_bug_heal_does_not_find_a_fence_in_a_quote` pins that bug.
-///
 /// The test does not depend on the features, so it runs only in the test run with the `images` feature, as the
 /// CI does, and `./check.sh`.
 #[test]
 #[cfg_attr(not(feature = "images"), ignore = "slow and the same with each feature, so it runs with `images`")]
 fn the_heal_of_each_prefix_has_the_code_blocks_of_the_prefix() {
   let mut failures = Vec::new();
-  let mut skipped = 0;
   for end in SHOWCASE.char_indices().map(|(at, _)| at).skip(1).chain([SHOWCASE.len()]) {
     let prefix = &SHOWCASE[..end];
     if !heal_checks(prefix) {
-      continue;
-    }
-    // Remove this skip once `known_bug_heal_does_not_find_a_fence_in_a_quote` fails.
-    if ends_in_a_code_block_in_a_quote(prefix) {
-      skipped += 1;
       continue;
     }
     let healed = heal(prefix);
@@ -197,27 +172,12 @@ fn the_heal_of_each_prefix_has_the_code_blocks_of_the_prefix() {
       ));
     }
   }
-  assert!(skipped < 100, "skipped {skipped} prefixes in a code block in a quote");
   assert!(
     failures.is_empty(),
     "{} failures, the first ones:\n{}",
     failures.len(),
     failures[..failures.len().min(100)].join("\n")
   );
-}
-
-/// A known bug: heal does not find a fence in a quote. It takes the run of the opening fence as a run of inline
-/// markers at the end of the text and removes it, and then closes the code of each line as inline code, so the
-/// code block shows a backtick at its end while it streams, or goes away.
-///
-/// The test pins the output of today. Once it fails, heal finds the fence: remove the skip of a code block in a
-/// quote in `the_heal_of_each_prefix_has_the_code_blocks_of_the_prefix`, and this test.
-#[test]
-fn known_bug_heal_does_not_find_a_fence_in_a_quote() {
-  assert_eq!(heal("> ```rust"), "> ```rust`");
-  assert_eq!(heal("> ```"), "> ");
-  assert_eq!(heal("> ```rust\n> let x"), "> ```rust\n> let x`");
-  assert_eq!(heal("> ```rust\n> let x = 1;\n> ```"), "> ```rust\n> let x = 1;\n> ");
 }
 
 /// Run one frame of `f` in a child `Ui` over a screen of `size`.

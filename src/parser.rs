@@ -283,14 +283,14 @@ pub fn heal(s: &str) -> Cow<'_, str> {
   }
   if let Some(fence) = fences.open {
     // Only a run of the same character, at least as long as the opener, closes a fence. The run gets the indent
-    // of the opener, with spaces for its list markers, because a run in the first column ends a list item that holds
-    // the fence.
+    // and the quote markers of the opener, with spaces for its list markers, because a run in the first column ends
+    // a list item or a quote that holds the fence.
     let mut healed = String::with_capacity(s.len() + fence.indent.len() + fence.len + 1);
     healed.push_str(s);
     if !s.ends_with('\n') {
       healed.push('\n');
     }
-    healed.extend(fence.indent.chars().map(|c| if c == '\t' { '\t' } else { ' ' }));
+    healed.extend(fence.indent.chars().map(|c| if matches!(c, '\t' | '>') { c } else { ' ' }));
     healed.extend(std::iter::repeat_n(fence.marker, fence.len));
     return Cow::Owned(healed);
   }
@@ -316,37 +316,45 @@ pub fn heal(s: &str) -> Cow<'_, str> {
 struct Fence<'s> {
   marker: char,
   len: usize,
-  /// The text of the line before the run: whitespace, and the markers of the list items that start on the line.
+  /// The text of the line before the run: whitespace, and the markers of the quotes and the list items that hold
+  /// the fence.
   indent: &'s str,
-  /// The content column of the list item that holds the fence, or 0 outside a list.
-  container: usize,
+}
+
+/// A block that holds the lines after it while each line starts with its marker or indent.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Container {
+  /// A block quote, whose lines start with `>`.
+  Quote,
+  /// A list item, whose lines are indented by this many columns past the content of the container around it.
+  Item(usize),
 }
 
 /// The fences of a text, one line at a time.
 ///
-/// The scan follows list items by column, and it differs from pulldown-cmark in these places:
+/// The scan follows quotes and list items as CommonMark does, by their markers and columns, and it differs from
+/// pulldown-cmark in these places:
 ///
-/// - A lazy line of a paragraph does not end its list item, but the scan takes it as the end. A fence later in the
-///   item can then look like indented code, and so can a fence in a footnote definition, because the scan does not
-///   know footnotes. While such a fence streams, the inline heal can add a closer, such as a backtick for the run of
-///   the fence, inside the code. The same happens to an indented code block that starts with a run of backticks.
-///   0.2.0 took these runs as fences and added no backtick.
+/// - A lazy line of a paragraph does not end its list item or quote, but the scan takes it as the end. A fence later
+///   in the item can then look like indented code, and so can a fence in a footnote definition, because the scan does
+///   not know footnotes. While such a fence streams, the inline heal can add a closer, such as a backtick for the run
+///   of the fence, inside the code. The same happens to an indented code block that starts with a run of backticks.
+///   0.2.0 took these runs as fences and added no backtick. A fence in a quote after a lazy line has the quote marker
+///   on its line, so the scan finds it.
 /// - A list marker that cannot interrupt a paragraph, as in `` Text\n2. ``` ``, still opens an item, so the line
 ///   shows an empty code block until the next line arrives.
 /// - A thematic break made of list markers, such as `- - -`, opens list items, so a run indented 4 columns below it
 ///   opens a fence.
 /// - A line that starts an inline code span after a list marker, such as `` - ```x``` ``, is a fence until its
 ///   closing run arrives, so it shows an empty code block for a few frames.
-/// - A list item with a content column of 64 or more has no bit, so the scan takes the lines after its first line as
-///   outside it.
 /// - A run in an HTML block, as in `` <div>\n``` ``, opens a fence, so heal adds a closing fence, which shows as an
 ///   empty code block also when the reply is complete.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 struct FenceScan<'s> {
   /// The open fence.
   open: Option<Fence<'s>>,
-  /// A bit for the content column of each list item that the next line can be in. Columns from 64 on have no bit.
-  items: u64,
+  /// The quotes and list items that the next line can be in, outermost first. An open fence is in all of them.
+  containers: Vec<Container>,
 }
 
 impl<'s> FenceScan<'s> {
@@ -356,44 +364,70 @@ impl<'s> FenceScan<'s> {
   /// after its run. It closes with a run of the same character that is at least as long, with nothing
   /// after it. So a backtick run inside a tilde fence, or a short run inside a long fence, is code.
   ///
-  /// A run can open a fence after the markers of list items. A run indented 4 or more columns past the content
-  /// column of its list item, or past the first column outside a list, is a line of an indented code block or of
-  /// a paragraph. A line indented less than the content column of an item ends the item, and a fence in the item
-  /// with it. A closing run indented 4 or more columns past the content column is code. A run after a quote marker
-  /// opens no fence.
+  /// A run can open a fence after the markers of quotes and list items. A run indented 4 or more columns past the
+  /// content column of its container, or past the first column outside one, is a line of an indented code block or
+  /// of a paragraph. A line without the `>` of a quote, or a line with text indented less than the content column
+  /// of an item, ends the container, and a fence in it. A blank line ends a quote. A closing run indented 4 or more
+  /// columns past the content column is code.
   ///
   /// Returns whether `line` is code or the closing run of a fence that was open before it.
   fn line(&mut self, line: &'s str) -> bool {
-    if line.trim().is_empty() {
-      return self.open.is_some();
-    }
     let (mut column, mut at) = skip_indent(line, 0, 0);
+    // The column where the content of the innermost matched container starts.
+    let mut base = 0;
+    let mut matched = 0;
+    for container in &self.containers {
+      match *container {
+        Container::Quote => {
+          // A blank line can be left of the base after an item, so the marker test comes first.
+          if !line[at..].starts_with('>') || column - base >= 4 {
+            break;
+          }
+          (base, column, at) = after_quote_marker(line, at, column);
+        }
+        // A blank line stays in an item.
+        Container::Item(width) => {
+          if at < line.len() && column - base < width {
+            break;
+          }
+          base += width;
+        }
+      }
+      matched += 1;
+    }
     if let Some(fence) = self.open {
-      if column >= fence.container {
+      if matched == self.containers.len() {
         let body = &line[at..];
         let len = body.len() - body.trim_start_matches(fence.marker).len();
-        if column - fence.container < 4 && len >= fence.len && body[len..].trim().is_empty() {
+        if !body.is_empty() && column - base < 4 && len >= fence.len && body[len..].trim().is_empty() {
           self.open = None;
         }
         return true;
       }
-      // The line ends the list item, and the fence ends with no closing run.
+      // The line ends a container of the fence, and the fence ends with no closing run. Code has no lazy lines.
       self.open = None;
     }
-    if column < 63 {
-      self.items &= (2 << column) - 1;
+    self.containers.truncate(matched);
+    if at == line.len() {
+      return false;
     }
-    let mut container = self.items.checked_ilog2().map_or(0, |bit| bit as usize);
-    while column - container < 4 {
+    while column - base < 4 {
       let body = &line[at..];
+      if body.starts_with('>') {
+        (base, column, at) = after_quote_marker(line, at, column);
+        self.containers.push(Container::Quote);
+        if at == line.len() {
+          return false;
+        }
+        continue;
+      }
       if let Some(marker) = list_marker_len(body) {
         let marker_end = column + marker;
         (column, at) = skip_indent(line, at + marker, marker_end);
         // After 5 or more columns of space, or none, the content starts 1 column after the marker.
-        container = if at == line.len() || column - marker_end > 4 { marker_end + 1 } else { column };
-        if container < 64 {
-          self.items |= 1 << container;
-        }
+        let content = if at == line.len() || column - marker_end > 4 { marker_end + 1 } else { column };
+        self.containers.push(Container::Item(content - base));
+        base = content;
         if at == line.len() {
           return false;
         }
@@ -402,12 +436,20 @@ impl<'s> FenceScan<'s> {
       let Some(marker) = body.chars().next().filter(|c| matches!(c, '`' | '~')) else { return false };
       let len = body.len() - body.trim_start_matches(marker).len();
       if len >= 3 && !(marker == '`' && body[len..].contains('`')) {
-        self.open = Some(Fence { marker, len, indent: &line[..at], container });
+        self.open = Some(Fence { marker, len, indent: &line[..at] });
       }
       return false;
     }
     false
   }
+}
+
+/// The content column after the quote marker at byte `at` and column `column` of `line`, and the column and byte
+/// after the indent that follows the marker. The marker takes a space or a tab after it as part of it.
+fn after_quote_marker(line: &str, at: usize, column: usize) -> (usize, usize, usize) {
+  let base = column + 1 + usize::from(matches!(line.as_bytes().get(at + 1), Some(b' ' | b'\t')));
+  let (column, at) = skip_indent(line, at + 1, column + 1);
+  (base, column, at)
 }
 
 /// The column and byte after the spaces and tabs of `line` from byte `at`, which is at column `column`.
@@ -507,7 +549,7 @@ fn strip_list_marker(body: &str) -> Option<&str> {
 /// as in `****`, or show as literal text. A run at the end of an inline code span is text, and
 /// it shows when the next character arrives.
 fn without_marker_run(s: &str) -> &str {
-  let last_line = s[s.rfind('\n').map_or(0, |newline| newline + 1)..].trim_start();
+  let last_line = s[s.rfind('\n').map_or(0, |newline| newline + 1)..].trim_start_matches([' ', '\t', '>']);
   if last_line.starts_with("```") || last_line.starts_with("~~~") || ends_with_footnote_ref(s) {
     return s;
   }
@@ -2103,10 +2145,11 @@ mod tests {
     "```\nx\n    ```\ny\n```\n",
   ];
 
-  /// The code blocks that pulldown-cmark finds in `md`, each with its text and the number of lists it is in.
-  fn code_blocks_in_lists(md: &str) -> Vec<(usize, String)> {
+  /// The code blocks that pulldown-cmark finds in `md`, each with the number of lists and of quotes it is in, and
+  /// its text.
+  fn code_blocks_in_containers(md: &str) -> Vec<(usize, usize, String)> {
     let mut blocks = Vec::new();
-    let mut lists = 0;
+    let (mut lists, mut quotes) = (0, 0);
     let mut code: Option<String> = None;
     let options =
       Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_FOOTNOTES | Options::ENABLE_TASKLISTS;
@@ -2114,30 +2157,67 @@ mod tests {
       match event {
         Event::Start(Tag::List(_)) => lists += 1,
         Event::End(TagEnd::List(_)) => lists -= 1,
+        Event::Start(Tag::BlockQuote(_)) => quotes += 1,
+        Event::End(TagEnd::BlockQuote(_)) => quotes -= 1,
         Event::Start(Tag::CodeBlock(_)) => code = Some(String::new()),
         Event::Text(text) => code.iter_mut().for_each(|code| code.push_str(&text)),
-        Event::End(TagEnd::CodeBlock) => blocks.push((lists, code.take().unwrap().trim_end().to_owned())),
+        Event::End(TagEnd::CodeBlock) => blocks.push((lists, quotes, code.take().unwrap().trim_end().to_owned())),
         _ => {}
       }
     }
     blocks
   }
 
-  /// At each prefix of a reply, the healed text has the code blocks that pulldown-cmark finds in the prefix, where
-  /// the end of the text closes an open fence. Heal adds no closing fence to a fence that has ended, so heal of the
-  /// complete reply changes nothing.
+  /// At each prefix of a reply, the healed text has the code blocks that pulldown-cmark finds in the prefix, in the
+  /// same lists and quotes, where the end of the text closes an open fence. Heal adds no closing fence to a fence
+  /// that has ended, so heal of the complete reply changes nothing.
   #[test]
   fn heal_of_each_prefix_has_the_code_blocks_of_the_prefix() {
-    for reply in FENCE_ENDS {
+    for reply in FENCE_ENDS.into_iter().chain(QUOTE_FENCES) {
       let ends = reply.char_indices().map(|(at, _)| at).skip(1).chain([reply.len()]);
       for end in ends {
         let prefix = &reply[..end];
         let healed = super::heal(prefix);
-        assert_eq!(code_blocks_in_lists(&healed), code_blocks_in_lists(prefix), "{prefix:?} heals to {healed:?}");
+        assert_eq!(
+          code_blocks_in_containers(&healed),
+          code_blocks_in_containers(prefix),
+          "{prefix:?} heals to {healed:?}"
+        );
       }
-      assert!(matches!(super::heal(reply), Cow::Borrowed(_)), "{:?}", super::heal(reply));
+      assert!(matches!(super::heal(reply), Cow::Borrowed(healed) if healed == reply), "{:?}", super::heal(reply));
     }
   }
+
+  /// Heal closes a fence in a quote with the markers of its opening line, so the closing fence is in the same
+  /// quote, and in the same list item. The inline heal adds nothing to the code.
+  #[test]
+  fn heal_closes_a_fence_in_a_quote_with_its_markers() {
+    assert_eq!(super::heal("> ```rust"), "> ```rust\n> ```");
+    assert_eq!(super::heal("> ```rust\n> let x"), "> ```rust\n> let x\n> ```");
+    assert_eq!(super::heal(">```\n>x"), ">```\n>x\n>```");
+    assert_eq!(super::heal("> > ```\n> > x"), "> > ```\n> > x\n> > ```");
+    assert_eq!(super::heal("> Text\nlazy\n> ```\n> x"), "> Text\nlazy\n> ```\n> x\n> ```");
+    assert_eq!(super::heal("> - ```\n>   x"), "> - ```\n>   x\n>   ```");
+    assert_eq!(super::heal("> - a\n>\n>   ```\n>   x"), "> - a\n>\n>   ```\n>   x\n>   ```");
+    assert_eq!(super::heal("- > ```\n  > x"), "- > ```\n  > x\n  > ```");
+    // A closed fence, and a fence that a line without its quote markers ends, need no closer.
+    for done in ["> ```rust\n> x\n> ```", "> ```\n> x\nAfter", "> > ```\n> x", "> ```\n> x\n\nAfter"] {
+      assert!(matches!(super::heal(done), Cow::Borrowed(healed) if healed == done), "{:?}", super::heal(done));
+    }
+  }
+
+  /// Replies with fences in quotes: nested quotes, a quote after a lazy line, a list item in a quote and a quote in a
+  /// list item, and fences that a line with fewer quote markers ends.
+  const QUOTE_FENCES: [&str; 8] = [
+    "Intro\n\n> ```rust\n> let x = 1;\n> ```\n\nDone.",
+    ">```\n>x\n>```\n",
+    "> > ```\n> > x\n> > ```\n> after\n\nDone.",
+    "> Text\nlazy\n> ```\n> x\n> ```\n\nDone.",
+    "> - Step:\n>\n>   ```bash\n>   npm i\n>   ```\n\nDone.",
+    "- Step:\n\n  > ```\n  > x\n  > ```\n\nDone.",
+    "> ```\n> x\nNot code.\n\n```\nTop\n```\n",
+    "> > ```\n> x\n\nDone.",
+  ];
 
   #[test]
   fn heal_unclosed_bold() {
