@@ -1,6 +1,6 @@
-//! The showcase document, `examples/markdown/showcase.md`: its numbered sections, a snapshot of each section in
-//! the light and the dark theme, a snapshot of the whole document at a narrow width, and each prefix of the
-//! document as it streams.
+//! The showcase document, `examples/markdown/showcase.md`: its numbered sections, a snapshot of each section, in
+//! the dark theme too where the theme changes a color of the crate and at a narrow width where the layout changes
+//! the most, and each prefix of the document as it streams.
 //!
 //! Update the snapshots with `UPDATE_SNAPSHOTS=1 cargo test --features images --test showcase`. CONTRIBUTING.md
 //! has the procedure.
@@ -430,52 +430,46 @@ fn show_label(ui: &mut egui::Ui, text: &str) {
   MarkdownLabel::new(Id::NULL.with("showcase"), text).link_handler(&handler).show(ui);
 }
 
+/// The sections with a color that depends on the theme, other than the text colors of egui: inline code, links,
+/// raw HTML, the bar of a quote, the boxes of a task list, code blocks and their syntax colors, tables, thematic
+/// breaks, and the widgets of the link handler. Only these have a snapshot in the dark theme too.
+#[cfg(all(feature = "syntax_highlighting", feature = "images"))]
+const DARK_SECTIONS: [usize; 11] = [5, 6, 8, 9, 12, 13, 14, 15, 16, 17, 21];
+
+/// The sections whose layout changes the most at a narrow width, where lists, task items, tables, long words and
+/// badges wrap. These have a snapshot at 320 wide too, in the light theme.
+#[cfg(all(feature = "syntax_highlighting", feature = "images"))]
+const NARROW_SECTIONS: [usize; 5] = [10, 12, 16, 20, 21];
+
+/// A snapshot of `section` at `width`, as `showcase/NN_title_suffix`.
+#[cfg(all(feature = "syntax_highlighting", feature = "images"))]
+fn snapshot_section(
+  results: &mut egui_kittest::SnapshotResults,
+  section: &Section,
+  theme: egui::Theme,
+  width: f32,
+  suffix: &str,
+) {
+  // The harness starts taller than each section, so that the label culls nothing, and then fits the label once
+  // the images load.
+  let mut harness = builder(theme, vec2(width, 4000.0)).build_ui(|ui| show_label(ui, section.text));
+  harness.run();
+  harness.fit_contents();
+  results.add(harness.try_snapshot(format!("showcase/{:02}_{}_{suffix}", section.number, slug(&section.title))));
+}
+
 // The snapshots show the syntect colors and the images.
 #[cfg(all(feature = "syntax_highlighting", feature = "images"))]
 #[test]
 fn snapshots_of_each_section() {
   let mut results = egui_kittest::SnapshotResults::new();
   for section in sections() {
-    for (theme_name, theme) in [("light", egui::Theme::Light), ("dark", egui::Theme::Dark)] {
-      // The harness starts taller than each section, so that the label culls nothing, and then fits the label
-      // once the images load.
-      let mut harness = builder(theme, vec2(480.0, 4000.0)).build_ui(|ui| show_label(ui, section.text));
-      harness.run();
-      harness.fit_contents();
-      let name = format!("showcase/{:02}_{}_{theme_name}", section.number, slug(&section.title));
-      results.add(harness.try_snapshot(name));
+    snapshot_section(&mut results, &section, egui::Theme::Light, 480.0, "light");
+    if DARK_SECTIONS.contains(&section.number) {
+      snapshot_section(&mut results, &section, egui::Theme::Dark, 480.0, "dark");
     }
-  }
-}
-
-/// The whole document at a narrow width, where the text wraps the most. The document is taller than a texture,
-/// so a scroll area shows it one part at a time, as an app shows it.
-#[cfg(all(feature = "syntax_highlighting", feature = "images"))]
-#[test]
-fn snapshots_of_the_whole_document() {
-  use std::cell::Cell;
-  use std::rc::Rc;
-
-  let offset = Rc::new(Cell::new(0.0));
-  // The height of the view and of the content of the scroll area.
-  let heights = Rc::new(Cell::new((0.0, 0.0)));
-  let mut harness = builder(egui::Theme::Light, vec2(320.0, 3000.0)).build_ui({
-    let (offset, heights) = (offset.clone(), heights.clone());
-    move |ui| {
-      let output =
-        egui::ScrollArea::vertical().vertical_scroll_offset(offset.get()).show(ui, |ui| show_label(ui, SHOWCASE));
-      heights.set((output.inner_rect.height(), output.content_size.y));
+    if NARROW_SECTIONS.contains(&section.number) {
+      snapshot_section(&mut results, &section, egui::Theme::Light, 320.0, "light_320");
     }
-  });
-  let mut results = egui_kittest::SnapshotResults::new();
-  for part in 1.. {
-    harness.run();
-    results.add(harness.try_snapshot(format!("showcase/whole_document_320_part_{part}")));
-    let (view, content) = heights.get();
-    if offset.get() + view >= content {
-      break;
-    }
-    // The last part ends at the end of the content, since the scroll area scrolls no further.
-    offset.set((offset.get() + view).min(content - view));
   }
 }
