@@ -132,8 +132,9 @@ pub fn append_link_to_job(
   link_color: Color32,
   link_handler: Option<&dyn LinkHandler>,
 ) -> LinkAppend {
-  append_handler_link(ui, job, text, href, font_id, base_format, link_color, link_handler)
-    .unwrap_or_else(|| append_plain_link(job, text, href, font_id, base_format, link_color, link_handler))
+  append_handler_link(ui, job, text, href, font_id, base_format, link_color, link_handler).unwrap_or_else(|| {
+    append_plain_link(job, text, font_id, base_format, plain_link_color(href, link_color, link_handler))
+  })
 }
 
 /// Append a link that the [`LinkHandler`] takes over: a block widget, an inline widget, or the sections of
@@ -200,17 +201,20 @@ fn append_handler_link(
   Some(LinkAppend { is_block_widget: false, inline_widget_span: None, sections_added: job.sections.len() - before })
 }
 
-/// Append `text` of a link as one section, in the color of [`LinkHandler::link_style`], else `link_color`.
+/// The color of a link that the [`LinkHandler`] does not take over: the color of [`LinkHandler::link_style`], else
+/// `link_color`.
+fn plain_link_color(href: &str, link_color: Color32, link_handler: Option<&dyn LinkHandler>) -> Color32 {
+  link_handler.and_then(|handler| handler.link_style(href)).and_then(|s| s.color).unwrap_or(link_color)
+}
+
+/// Append `text` of a link as one section in `color`.
 fn append_plain_link(
   job: &mut LayoutJob,
   text: &str,
-  href: &str,
   font_id: &FontId,
   base_format: &TextFormat,
-  link_color: Color32,
-  link_handler: Option<&dyn LinkHandler>,
+  color: Color32,
 ) -> LinkAppend {
-  let color = link_handler.and_then(|handler| handler.link_style(href)).and_then(|s| s.color).unwrap_or(link_color);
   let format = TextFormat { font_id: font_id.clone(), color, ..base_format.clone() };
   push_section(job, text, 0.0, format);
   LinkAppend { is_block_widget: false, inline_widget_span: None, sections_added: 1 }
@@ -229,6 +233,12 @@ pub(crate) fn link_runs(tokens: &[Token<'_>], index: usize) -> std::ops::RangeIn
   let first = (0..index).rev().take_while(|&at| same_link(&tokens[at])).last().unwrap_or(index);
   let last = (index + 1..tokens.len()).take_while(|&at| same_link(&tokens[at])).last().unwrap_or(index);
   first..=last
+}
+
+/// Whether `tokens[index]` is a run of a link after its first run. The parser puts an empty text between two links
+/// next to each other, so a link token right after a link token is a later run of the same link.
+pub(crate) fn is_later_link_run(tokens: &[Token<'_>], index: usize) -> bool {
+  index.checked_sub(1).is_some_and(|before| matches!(tokens[before], Token::Link { .. }))
 }
 
 /// The text of the whole link of the runs `runs`.
@@ -559,9 +569,12 @@ pub fn needs_segmentation(
   scroll_code_blocks: bool,
   link_handler: Option<&dyn LinkHandler>,
 ) -> bool {
-  tokens.iter().any(|token| match token {
+  tokens.iter().enumerate().any(|(index, token)| match token {
     Token::CodeBlock { .. } => scroll_code_blocks,
-    Token::Link { href, .. } => link_handler.is_some_and(|h| h.is_block_widget(href)),
+    // The handler answers for a link at its first run.
+    Token::Link { href, .. } => {
+      !is_later_link_run(tokens, index) && link_handler.is_some_and(|h| h.is_block_widget(href))
+    }
     Token::Image { .. } | Token::Table(_) | Token::BlockquoteStart | Token::BlockquoteEnd => true,
     _ => false,
   })
@@ -606,6 +619,8 @@ pub fn build_layout(
   let mut inline_widget_spans: Vec<(usize, usize, usize, FontId)> = Vec::new();
   // The last token of the last link that the link handler took over, whose later runs add nothing.
   let mut handled_link_through: Option<usize> = None;
+  // The color of the runs of the last link that the link handler did not take over.
+  let mut plain_link_color_of_runs = hyperlink_color;
   // The section of the last list marker, whose wrap indent applies to its item.
   let mut marker_section: Option<usize> = None;
 
@@ -747,7 +762,8 @@ pub fn build_layout(
         // The parser gives a link a token for each styled run. The handler sees each link once, at its first run,
         // with the text and the style of the whole link. When it takes the link over, the later runs add nothing.
         let runs = link_runs(tokens, token_index);
-        let handled = (*runs.start() == token_index)
+        let first_run = *runs.start() == token_index;
+        let handled = first_run
           .then(|| {
             let whole_style = link_runs_style(tokens, runs.clone());
             let whole_base = format(&whole_style);
@@ -760,9 +776,13 @@ pub fn build_layout(
           handled_link_through = Some(*runs.end());
         }
         let info = handled.unwrap_or_else(|| {
+          // The handler gives the color of a link once, at its first run.
+          if first_run {
+            plain_link_color_of_runs = plain_link_color(href, hyperlink_color, link_handler);
+          }
           let link_base = format(style);
           let link_font = link_base.font_id.clone();
-          append_plain_link(&mut job, text, href, &link_font, &link_base, hyperlink_color, link_handler)
+          append_plain_link(&mut job, text, &link_font, &link_base, plain_link_color_of_runs)
         });
         if info.is_block_widget {
           segment_breaks.push(token_index);

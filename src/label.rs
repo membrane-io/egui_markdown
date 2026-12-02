@@ -17,8 +17,8 @@ use egui::epaint::text::ByteRangeExt as _;
 #[cfg(not(feature = "syntax_highlighting"))]
 use crate::layout::highlight_code;
 use crate::layout::{
-  body_line_height, build_layout, item_block_indent, link_runs, link_text, needs_segmentation, section_for_char,
-  CodeThemeArg, LayoutResult,
+  body_line_height, build_layout, is_later_link_run, item_block_indent, link_runs, link_text, needs_segmentation,
+  section_for_char, CodeThemeArg, LayoutResult,
 };
 #[cfg(feature = "syntax_highlighting")]
 use crate::layout::{scrolling_code_galley, StreamingCodeCache};
@@ -1115,7 +1115,9 @@ impl<'a> MarkdownLabel<'a> {
           text_start = i;
           after_block(&mut i, &mut text_start, end, ui);
         }
-        Token::Link { href, .. } if self.link_handler.is_some_and(|h| h.is_block_widget(href)) => {
+        Token::Link { href, .. }
+          if !is_later_link_run(tokens, i) && self.link_handler.is_some_and(|h| h.is_block_widget(href)) =>
+        {
           let had_content = has_content(&tokens[text_start..i]);
           self.flush_text_range(ui, tokens, font, color, text_start, i, style, revision, out);
           before_block(had_content, ui);

@@ -18,6 +18,8 @@ use egui_markdown::{InlineWidgetRow, LinkHandler, MarkdownLabel};
 struct Recorder {
   calls: RefCell<Vec<(&'static str, String)>>,
   fonts: RefCell<Vec<FontId>>,
+  /// The calls of `is_block_widget` and `link_style`, which ask about a link.
+  queries: RefCell<Vec<&'static str>>,
 }
 
 impl Recorder {
@@ -53,7 +55,13 @@ impl LinkHandler for Recorder {
   }
 
   fn is_block_widget(&self, href: &str) -> bool {
+    self.queries.borrow_mut().push("is_block_widget");
     href.starts_with("block:")
+  }
+
+  fn link_style(&self, _href: &str) -> Option<egui_markdown::LinkStyle> {
+    self.queries.borrow_mut().push("link_style");
+    None
   }
 
   fn block_widget(&self, ui: &mut Ui, text: &str, _href: &str) -> Option<Response> {
@@ -194,5 +202,30 @@ fn two_block_widgets_next_to_each_other_have_the_space_between_blocks() {
       (touching_height - apart_height).abs() < 0.5,
       "{touching:?} is {touching_height} high, and {apart:?} {apart_height}"
     );
+  }
+}
+
+/// The calls of `is_block_widget` and `link_style` in two frames of a label of `md`.
+fn queries(md: &str) -> Vec<&'static str> {
+  let ctx = Context::default();
+  let recorder = Recorder::default();
+  let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 400.0));
+  for _ in 0..2 {
+    let mut output = ctx.run_ui(RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+      MarkdownLabel::new(Id::NULL.with("queries"), md).link_handler(&recorder).show(ui);
+    });
+    output.textures_delta.clear();
+  }
+  recorder.queries.into_inner()
+}
+
+/// The label asks the handler about a link with formatted text as often as about a link of plain text, on the
+/// whole-document path and on the segmented path, where a quote is.
+#[test]
+fn the_label_asks_about_a_formatted_link_as_often_as_about_a_plain_link() {
+  for before in ["", "> A quote.\n\n"] {
+    let plain = queries(&format!("{before}Before [bold plain code](https://example.com) after."));
+    let formatted = queries(&format!("{before}Before [**bold** plain `code`](https://example.com) after."));
+    assert_eq!(formatted, plain, "{before:?}");
   }
 }
