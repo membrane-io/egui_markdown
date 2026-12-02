@@ -30,6 +30,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   to its code while it streamed. ([#56])
 - An image without a size shrank to the height of the view in a scroll area, so its size depended on where it
   was. The height of the view no longer bounds it. ([#59])
+- From the second frame on, `calculate_size` measured an image or a table narrower than the available width, and
+  the text of a label that does not hug its content, as wide as the available width, so a button or a chip sized
+  from it was too wide. In a label that hugs its content, an image or a table outside the view also took the
+  available width. Now each takes the width that it shows at. ([#59])
 
 ## [0.2.0] - 2026-12-01
 

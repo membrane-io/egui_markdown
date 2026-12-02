@@ -56,16 +56,18 @@ enum Place {
   ScrollArea(f32),
 }
 
-/// The size that `show` gives the label of `text` in `place`, and the size that `calculate_size` measures there,
-/// after a few frames.
-fn sizes(ctx: &Context, text: &str, place: Place) -> (Vec2, Vec2) {
+/// The size that `show` gives the label of `text` in `place`, and the size that `calculate_size` measures there, on
+/// each of three frames. The label has its own id, so the first frame has no cache.
+fn sizes_by_frame(ctx: &Context, text: &str, place: Place, hug_content: bool) -> Vec<(Vec2, Vec2)> {
   let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(600.0, 400.0));
-  let (mut shown, mut measured) = (Vec2::ZERO, Vec2::ZERO);
+  let id = Id::NULL.with(("image_size", text, format!("{place:?}"), hug_content));
+  let mut frames = Vec::new();
   for _ in 0..3 {
+    let (mut shown, mut measured) = (Vec2::ZERO, Vec2::ZERO);
     let mut output = ctx.run_ui(RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
       let mut child = ui.new_child(UiBuilder::new().max_rect(screen));
       let mut add = |ui: &mut egui::Ui| {
-        let label = MarkdownLabel::new(Id::NULL.with("image_size"), text).hug_content(true);
+        let label = MarkdownLabel::new(id, text).hug_content(hug_content);
         measured = label.calculate_size(ui);
         shown = label.show(ui).response.rect.size();
       };
@@ -81,18 +83,23 @@ fn sizes(ctx: &Context, text: &str, place: Place) -> (Vec2, Vec2) {
       }
     });
     output.textures_delta.clear();
+    frames.push((shown, measured));
   }
-  (shown, measured)
+  frames
+}
+
+/// The size that `show` gives the label of `text` in `place`, and the size that `calculate_size` measures there,
+/// after a few frames. The label hugs its content.
+fn sizes(ctx: &Context, text: &str, place: Place) -> (Vec2, Vec2) {
+  *sizes_by_frame(ctx, text, place, true).last().unwrap()
 }
 
 /// The size that `show` gives the label of `text` in `place`. It also checks that `calculate_size` measures the
-/// same height. The widths can differ: in `calculate_size`, a block that the label culls takes the available
-/// width. A label of only an image narrower than the available width measures the available width, where `show`
-/// gives the width of the image. Before, an image without a size filled the available width, so the widths were
-/// the same.
+/// same size.
 fn shown_size(ctx: &Context, text: &str, place: Place) -> Vec2 {
   let (shown, measured) = sizes(ctx, text, place);
-  assert!((measured.y - shown.y).abs() < 0.5, "{text:?} in {place:?}: measured {measured:?}, shown {shown:?}");
+  let same = (measured - shown).abs().max_elem() < 0.5;
+  assert!(same, "{text:?} in {place:?}: measured {measured:?}, shown {shown:?}");
   shown
 }
 
@@ -137,6 +144,46 @@ fn an_image_without_a_size_measures_as_it_shows() {
   for text in unsized_images(PHOTO) {
     for place in [Place::Screen, Place::Width(100.0), Place::ScrollArea(50.0)] {
       shown_size(&ctx, &text, place);
+    }
+  }
+}
+
+/// `calculate_size` measures the size that `show` gives a label that hugs its content, on each frame, also for an
+/// image narrower than the available width. On a later frame, the measure culls a block whose height it knows, and
+/// the block still counts at its own width, not at the available width.
+///
+/// `calculate_size` measures the width of the content also for a label that does not hug its content. That label
+/// shows its text as wide as the available width, but an image or a table at its own width.
+#[test]
+fn calculate_size_measures_the_width_of_a_narrow_block_on_each_frame() {
+  let ctx = image_context(1.0);
+  // Each text, and whether it has a paragraph.
+  #[allow(unused_mut)]
+  let mut texts = vec![
+    (format!("![photo]({PHOTO})"), false),
+    (format!(r#"<img src="{PHOTO}" width="80">"#), false),
+    (format!("Intro.\n\n![photo]({PHOTO})\n\nOutro."), true),
+    ("| a | b |\n|---|---|\n| 1 | 2 |".to_owned(), false),
+    ("Intro.\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\nOutro.".to_owned(), true),
+  ];
+  #[cfg(feature = "svg")]
+  {
+    const SVG: &str = "bytes://badge.svg";
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="80" height="40"/>"#;
+    ctx.include_bytes(SVG, svg.as_bytes().to_vec());
+    texts.push((format!("![badge]({SVG})"), false));
+  }
+  for (text, has_paragraph) in &texts {
+    let hugging = sizes_by_frame(&ctx, text, Place::Screen, true);
+    assert!(hugging[0].0.x < 600.0, "{text:?}: {:?}", hugging[0]);
+    for hug_content in [true, false] {
+      let frames = if hug_content { hugging.clone() } else { sizes_by_frame(&ctx, text, Place::Screen, false) };
+      for (frame, ((shown, measured), (shown_hugging, _))) in frames.into_iter().zip(&hugging).enumerate() {
+        let context = format!("{text:?}, hug_content {hug_content}, frame {frame}");
+        assert_eq!(measured, *shown_hugging, "{context}: measured, shown when it hugs its content");
+        let expected = if hug_content || !has_paragraph { *shown_hugging } else { vec2(600.0, shown_hugging.y) };
+        assert_eq!(shown, expected, "{context}: shown");
+      }
     }
   }
 }
