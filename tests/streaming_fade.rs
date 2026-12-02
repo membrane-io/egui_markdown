@@ -17,6 +17,14 @@ use egui_markdown::MarkdownLabel;
 #[path = "../examples/streaming/fade.rs"]
 mod fade;
 
+/// A reply with each kind of section that the fade splits or keeps whole. The placeholder of the task box and the
+/// line of the code block without a language start with a `leading_space` and hold a word start, so a fade that
+/// gives the leading space to each piece moves the text after the word start.
+///
+/// No reply tests that each piece keeps the `wrap_indent`. egui reads it only for a piece that starts a paragraph,
+/// and a piece after the first starts one only after a `\n` in its section. The label gives a wrap indent only to
+/// the marker of a list item and to the pad at the start of a code line, and neither holds a word start. The
+/// sections with text after a `\n`, as a raw HTML block has, have no wrap indent.
 const REPLY: &str = "# A heading with `code`
 
 Some text with `inline code`, **bold**, ~~struck~~ and `more code` that wraps onto the [next row](https://example.com).
@@ -27,7 +35,12 @@ Some text with `inline code`, **bold**, ~~struck~~ and `more code` that wraps on
 fn main() {}
 ```
 
+```
+fn a() { let x = 1; }
+```
+
 - One item with `code`.
+- [ ] task one two
 - Two items that are long enough to wrap onto a second row of the column.
   1. A nested item.
 3. `Code` that starts an item.
