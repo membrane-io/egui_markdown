@@ -24,7 +24,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Heal did not find a fence that starts on the line of a list marker, as in `` - ```bash ``, and added a backtick
   to its code while it streamed. ([#56])
 - A link from `LinkHandler::layout_link` with no `line_height` had the row height of its font, so a row that
-  held only that link was shorter than a row of text. It now gets the row height of the text around it. ([#60])
+  held only that link was shorter than a row of text. It now gets the row height of the text around it. In the
+  middle of a paragraph, that link now sits on the baseline of the text around it, where it was 1 point lower.
+  egui centers the link in that row height, so its `valign` no longer applies when its `line_height` is `None`.
+  ([#60])
 
 ## [0.2.0] - 2026-12-01
 

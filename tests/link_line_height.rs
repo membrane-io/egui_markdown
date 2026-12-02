@@ -1,19 +1,21 @@
 //! A link that [`LinkHandler::layout_link`] lays out has the row height of the text around it.
 
 use egui::text::LayoutJob;
-use egui::{pos2, vec2, Color32, Context, FontId, Id, RawInput, Rect, TextFormat, Ui, UiBuilder, Vec2};
+use egui::{pos2, vec2, Align, Color32, Context, FontId, Id, RawInput, Rect, TextFormat, Ui, UiBuilder, Vec2};
 use egui_markdown::{LinkHandler, MarkdownLabel};
 
 /// A handler that shows a `user://` link as a mention, `@` and the link text, in one section with the given
-/// `line_height` and the font size times `scale`.
+/// `line_height`, the font size times `scale`, and the given `valign`.
 struct Mention {
   line_height: Option<f32>,
   scale: f32,
+  valign: Align,
 }
 
 impl Mention {
-  /// A mention in the font of the text around it, with no line height, as most handlers write it.
-  const PLAIN: Self = Self { line_height: None, scale: 1.0 };
+  /// A mention in the font of the text around it, with no line height and the default `valign`, as most
+  /// handlers write it.
+  const PLAIN: Self = Self { line_height: None, scale: 1.0, valign: Align::BOTTOM };
 }
 
 impl LinkHandler for Mention {
@@ -25,7 +27,7 @@ impl LinkHandler for Mention {
     job.append(
       &format!("@{text}"),
       0.0,
-      TextFormat { font_id, color, line_height: self.line_height, ..Default::default() },
+      TextFormat { font_id, color, line_height: self.line_height, valign: self.valign, ..Default::default() },
     );
     true
   }
@@ -111,4 +113,69 @@ fn a_laid_out_link_keeps_the_row_height_that_the_handler_sets() {
     assert!((link - font_row).abs() < 0.5, "the large mention is {link} tall, its font row {font_row}");
   });
   output.textures_delta.clear();
+}
+
+/// The baseline of the `@` of the mention in `text`, and the baseline of each other glyph in its row, after two
+/// frames. A baseline is the y of the glyph in its row.
+fn baselines(text: &str, handler: &Mention) -> (f32, Vec<(char, f32)>) {
+  let ctx = Context::default();
+  let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(500.0, 800.0));
+  let mut output = ctx.run_ui(RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+    MarkdownLabel::new(Id::NULL.with(text), text).link_handler(handler).show(ui);
+  });
+  output.textures_delta.clear();
+  let output = ctx.run_ui(RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+    MarkdownLabel::new(Id::NULL.with(text), text).link_handler(handler).show(ui);
+  });
+  for clipped in &output.shapes {
+    let egui::Shape::Text(shape) = &clipped.shape else { continue };
+    for row in &shape.galley.rows {
+      let Some(at) = row.glyphs.iter().find(|glyph| glyph.chr == '@') else { continue };
+      let others = row.glyphs.iter().filter(|glyph| glyph.chr != '@' && !glyph.chr.is_whitespace());
+      return (at.pos.y, others.map(|glyph| (glyph.chr, glyph.pos.y)).collect());
+    }
+  }
+  panic!("{text:?} paints no `@`");
+}
+
+/// A link from `layout_link` with no line height sits on the baseline of the text around it, in a paragraph and
+/// in a heading.
+#[test]
+fn a_laid_out_link_sits_on_the_baseline_of_the_text_around_it() {
+  for text in [
+    "Hello [Ada](user://plain) world",
+    "Above\n\nHello [Ada](user://plain) world\n\nBelow",
+    "# Hello [Ada](user://plain) world",
+    "### Hello [Ada](user://plain) world",
+  ] {
+    let (link, row) = baselines(text, &Mention::PLAIN);
+    for (chr, baseline) in row {
+      assert_eq!(link, baseline, "{text:?}: the link has its baseline at {link}, {chr:?} at {baseline}");
+    }
+  }
+}
+
+/// A link from `layout_link` with no line height is centered in the row height that the label gives it, so its
+/// `valign` has no effect. A handler that sets the line height of its section places it with `valign`, as a
+/// superscript does.
+#[test]
+fn a_laid_out_link_with_no_line_height_ignores_valign() {
+  let text = "Hello [Ada](user://plain) world";
+  let small = Mention { scale: 0.6, ..Mention::PLAIN };
+  let (bottom, _) = baselines(text, &small);
+  let (top, _) = baselines(text, &Mention { valign: Align::TOP, ..small });
+  assert_eq!(top, bottom);
+
+  let ctx = Context::default();
+  let mut font_row = 0.0;
+  let mut output = ctx.run_ui(RawInput::default(), |ui| {
+    let font = FontId::proportional(egui::TextStyle::Body.resolve(ui.style()).size * 0.6);
+    font_row = ui.fonts_mut(|f| f.row_height(&font));
+  });
+  output.textures_delta.clear();
+  let superscript = Mention { line_height: Some(font_row), valign: Align::TOP, ..small };
+  let (link, row) = baselines(text, &superscript);
+  let (_, body) = row[0];
+  assert!(link < top, "the superscript has its baseline at {link}, above the centered link at {top}");
+  assert!(link < body, "the superscript has its baseline at {link}, above the text at {body}");
 }

@@ -92,7 +92,10 @@ pub trait LinkHandler {
   ///
   /// A section with no [`egui::TextFormat::line_height`] gets the row height of the text around the link, or
   /// the row height of its own font when that is taller, so that a row that holds only the link is as tall as
-  /// a row of text. A section with a line height keeps it.
+  /// a row of text. A section with a line height keeps it. egui centers a section in its line height, whatever
+  /// its [`egui::TextFormat::valign`] says, so the section is then centered in that row height and its `valign`
+  /// has no effect. A handler that places its text in the row, such as a superscript, sets the line height of
+  /// the section itself, and the `valign` places that height in the row.
   ///
   /// For an inline widget, the label calls this method with [`Color32::TRANSPARENT`] as `color`. The
   /// sections that the handler appends set the width of the widget, and they must use that color so that
