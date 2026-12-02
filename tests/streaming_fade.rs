@@ -132,6 +132,24 @@ fn right_to_left_words_keep_their_order_while_they_fade_in() {
   }
 }
 
+/// egui guesses the script of each run from its first letter, and the script picks the shaper. The Khmer shaper
+/// moves the marks of a Khmer word, so a split before the word would shape it again with the Khmer shaper, while
+/// the whole section shapes it with the Latin one. egui draws the Khmer letters as missing glyphs in the run of the
+/// primary font, so the default fonts show the move too.
+#[test]
+fn a_word_in_another_script_keeps_its_shape_while_it_fades_in() {
+  for text in [
+    // A word in another script after Latin text, which the fade keeps whole.
+    "abc កើ ខ្មែរ def",
+    "Hello कि नमस्ते and more",
+    "- An item with ខ្មែរ in it\n- And `ខ្មែរ` in code",
+    // Khmer alone, which the fade splits.
+    "ខ្មែរ កើ ខ្មែរ",
+  ] {
+    assert_fade_moves_nothing(text, 600.0);
+  }
+}
+
 /// The reason that the fade keeps a section with a background whole, as the `map_job` docs give it: egui paints
 /// one background behind the pieces of a split section, with one set of corners and one stroke, but each piece
 /// takes the left and right `background_margin` in the layout.

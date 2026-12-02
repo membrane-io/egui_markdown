@@ -2,6 +2,7 @@
 
 use egui::text::{ByteIndex, LayoutJob, LayoutSection, TextFormat};
 use egui::{Color32, Margin};
+use unicode_script::{Script, UnicodeScript};
 
 /// The number of characters that fade in.
 pub const FADE_CHARS: usize = 40;
@@ -17,9 +18,13 @@ pub const FADE_CHARS: usize = 40;
 ///   word would drop the kerning between the two characters at the split.
 /// - A section with a background, as inline code has, stays whole. Each piece of a split section would take
 ///   the left and right margin of the background in the layout.
-/// - A section with a right-to-left letter, as Hebrew and Arabic have, stays whole. egui guesses the direction of
-///   each section from its first letter, so a piece that starts with a right-to-left word would reverse the order
-///   of its glyphs.
+/// - A section with letters of more than one script, or with a right-to-left letter, stays whole. egui shapes
+///   each line of a section in runs of one font, and guesses the script of each run from its first character with
+///   a script, which skips spaces, digits, punctuation and combining marks. The script gives the direction and the
+///   shaper, so a split that changes the guess for a piece changes its shape. A piece that starts with a Khmer word
+///   after Latin text would move the Khmer marks. A piece of Hebrew or Arabic text would shape from right to left
+///   on its own, and egui places the pieces from left to right, so a split reverses the order of the words even in
+///   a section of Hebrew or Arabic alone.
 ///
 /// A word fades with the alpha of its first character. A section that stays whole, or that has no word start in
 /// the fade, as a paragraph of Chinese or a long URL has, fades with the alpha of its start, so it shows in full
@@ -38,7 +43,8 @@ pub fn fade_in_newest(mut job: LayoutJob, ahead: usize) -> LayoutJob {
   for mut section in std::mem::take(&mut job.sections) {
     let (start, end) = (section.byte_range.start.0, section.byte_range.end.0);
     let text = &job.text[start..end];
-    if end <= fade_start || start == end || has_background(&section.format) || text.chars().any(is_right_to_left) {
+    let keep = has_background(&section.format) || has_more_than_one_script(text) || text.chars().any(is_right_to_left);
+    if end <= fade_start || start == end || keep {
       if fade_start < end {
         section.format.color = section.format.color.gamma_multiply(alpha(start));
       }
@@ -71,6 +77,15 @@ fn has_background(format: &TextFormat) -> bool {
   format.background != Color32::TRANSPARENT
     || !format.background_stroke.is_empty()
     || format.background_margin != Margin::ZERO
+}
+
+/// Whether `text` has letters of more than one script. egui guesses the script of a run from its first letter, and
+/// skips the characters that have no script of their own, as spaces, digits and combining marks are.
+fn has_more_than_one_script(text: &str) -> bool {
+  let mut scripts =
+    text.chars().map(|c| c.script()).filter(|s| !matches!(s, Script::Common | Script::Inherited | Script::Unknown));
+  let first = scripts.next();
+  scripts.any(|script| Some(script) != first)
 }
 
 /// Whether `c` is in a block of right-to-left scripts: the blocks that Unicode gives a right-to-left bidi class by
