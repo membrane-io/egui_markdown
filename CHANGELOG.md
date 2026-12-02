@@ -16,8 +16,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   untrusted text. `ImageLoad` is non-exhaustive, so that a later version can add an answer. ([#57])
 - The `showcase` example and `examples/markdown/showcase.md`: one document, in numbered sections, with every
   markdown construct that the crate renders, and controls for each option of the label, for the images, the
-  style and a stream of the document. `tests/showcase.rs` snapshots each section, renders each prefix of the
-  document as it streams, and checks that heal keeps the code blocks of each prefix. ([#62])
+  style and a stream of the document. `tests/showcase.rs` snapshots each section, and the sections that wrap the
+  most at a narrow width. It renders the document as it streams, at the end of each line, and checks that heal
+  keeps the code blocks of each prefix that can change them. ([#62])
 
 ### Changed
 
