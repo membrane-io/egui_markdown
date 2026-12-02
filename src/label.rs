@@ -136,6 +136,8 @@ fn frame_key(
   (table.cell_margin, line_widths.map(|stroke| stroke.width.to_bits())).hash(&mut hasher);
   // A task list box is as wide as the egui checkbox at the body size.
   (ui.spacing().icon_width.to_bits(), TextStyle::Body.resolve(ui.style()).size.to_bits()).hash(&mut hasher);
+  // The blank row next to a code block holds the space between two blocks, which holds the item spacing.
+  ui.spacing().item_spacing.y.to_bits().hash(&mut hasher);
   (code_theme_identity(ui, code_theme), fonts_epoch(ui.ctx())).hash(&mut hasher);
   hasher.finish()
 }
@@ -611,6 +613,32 @@ impl<'a> MarkdownLabel<'a> {
   /// A map that hides the end of the text (alpha 0, as a reveal does) makes the label allocate only
   /// the rows that show. The hidden rows stay in the layout below the allocation, so the caller must
   /// draw nothing below the label until all of its text shows.
+  ///
+  /// A map that splits or rebuilds the sections must keep the layout of the job:
+  /// - Keep each section that holds no text, with its `leading_space` and `wrap_indent`. Such a section holds
+  ///   the indent of a list item, so a map that drops it moves the item to the left edge.
+  /// - Give the `leading_space` of a section to its first piece only, and its `wrap_indent` to each piece.
+  /// - Keep a section with a background, as inline code has, in one piece. Each piece of a split section takes
+  ///   the left and right `background_margin` in the layout, so the text after the split moves. egui paints one
+  ///   background behind neighboring pieces with the same background fields, so only a map that changes those
+  ///   fields of a piece, as a fade of the background color does, paints its own corners and stroke.
+  /// - Split only where a word starts. egui shapes each section on its own, so a split inside a word drops the
+  ///   kerning between the two characters at the split.
+  /// - Keep a section in one piece when a split would change the script that egui guesses for a piece. egui
+  ///   shapes each line of a section in runs of one font, and guesses the script of each run from its first
+  ///   character with a script, which skips spaces, digits, punctuation and combining marks. The script gives the
+  ///   direction and the shaper. So a piece that starts with a word in another script than its section shapes
+  ///   differently: a right-to-left word, as Hebrew and Arabic have, reverses the order of its glyphs, and a
+  ///   Devanagari or Khmer word after Latin text moves its marks when one font draws both, as a font for many
+  ///   scripts, or the missing glyphs of the primary font, do. A map that checks only for right-to-left text still
+  ///   changes such words.
+  /// - Keep a section with right-to-left text in one piece, even when it holds one script. egui has no bidi, and
+  ///   places the pieces from left to right, so a split reverses the order of the right-to-left words.
+  ///
+  /// These rules hold for egui 0.38, which places the sections of a row from left to right and has no bidi. Check
+  /// them again when egui changes how it lays out text.
+  ///
+  /// The `fade.rs` module of the `streaming` example fades in the newest words this way.
   pub fn map_job<F>(self, f: Option<F>) -> Self
   where
     F: for<'c> Fn(&'c Context, LayoutJob) -> LayoutJob + 'a,

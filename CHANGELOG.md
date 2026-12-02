@@ -15,6 +15,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   opens the image. `ImageLoad::Text` shows the alt text as plain text, with no link to the image, which suits
   untrusted text. `ImageLoad` is non-exhaustive, so that a later version can add an answer. ([#57])
 
+### Changed
+
+- The docs of `MarkdownLabel::map_job` say how a map that splits sections keeps the layout: it keeps the
+  empty sections that indent list items, keeps in one piece a section with a background, with right-to-left
+  text, or where a split changes the script that egui guesses for a piece, and splits only where a word starts.
+  ([#58])
+- The fade of the `streaming` example no longer moves the text, a fix to the example and not to the crate. A list
+  item showed at the left edge, and inline code was wider, until the text left the fade. The example fades in
+  words instead of characters, so that it keeps the kerning, and the fade finishes after the last character
+  instead of stopping at once. ([#58])
+
 ### Fixed
 
 - An empty fenced code block showed nothing, and a fenced block with only blank lines showed a thin strip. A
@@ -23,6 +34,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   list item with a closing fence in the item, so the fence shows one box. ([#56])
 - Heal did not find a fence that starts on the line of a list marker, as in `` - ```bash ``, and added a backtick
   to its code while it streamed. ([#56])
+- A code block has the same space above and below it with `scroll_code_blocks` on and off: the space that the
+  label puts between two blocks, such as between a paragraph and a table. Without `scroll_code_blocks`, two code
+  blocks next to each other were 5 points apart, and a code block was 11 points from text, where a scrolling code
+  block was 12 points from both. A code block without `scroll_code_blocks` now follows
+  `MarkdownStyle::block_spacing` and the y of `Spacing::item_spacing`, as a scrolling one does, so with a larger
+  `block_spacing` the space grows by more than 1 point: with a `block_spacing` of 40, a code block is 44 points
+  from text, where it was 11. ([#61])
 - A link from `LinkHandler::layout_link` with no `line_height` had the row height of its font, so a row that
   held only that link was shorter than a row of text. It now gets the row height of the text around it. In the
   middle of a paragraph, that link now sits on the baseline of the text around it, where it was 1 point lower.
@@ -292,4 +310,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 [#53]: https://github.com/membrane-io/egui_markdown/pull/53
 [#56]: https://github.com/membrane-io/egui_markdown/pull/56
 [#57]: https://github.com/membrane-io/egui_markdown/pull/57
+[#58]: https://github.com/membrane-io/egui_markdown/pull/58
 [#60]: https://github.com/membrane-io/egui_markdown/pull/60
+[#61]: https://github.com/membrane-io/egui_markdown/pull/61

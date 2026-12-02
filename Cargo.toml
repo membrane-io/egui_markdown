@@ -30,6 +30,7 @@ egui_kittest = { version = "0.38", features = ["snapshot", "wgpu"] }
 env_logger = "0.11"
 image = { version = "0.25", default-features = false, features = ["png"] }
 serde_json = "1"
+unicode-script = "0.5"
 
 [features]
 default = ["syntax_highlighting"]
