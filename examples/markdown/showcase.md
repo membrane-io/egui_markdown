@@ -380,7 +380,7 @@ def greet(name: str) -> str:
 ```
 
 ```ts
-// TypeScript, which the `extra_syntaxes` feature highlights
+// TypeScript, as JavaScript without `extra_syntaxes`
 const greet = (name: string): string => `Hello, ${name}!`;
 ```
 
@@ -563,8 +563,10 @@ Greek and Cyrillic: Γειά σου κόσμε, Привет, мир.
 Chinese: 你好，世界。 Japanese: こんにちは。 Korean: 안녕하세요.
 Right to left: Arabic مرحبا بالعالم and Hebrew שלום עולם.
 
-The default fonts of egui have no CJK, Arabic or Hebrew glyphs, and lack some symbols and emoji, so those
-characters show as boxes unless the app installs a font. egui lays out right-to-left text from left to right.
+The default fonts of egui have no CJK, Arabic or Hebrew glyphs, and lack some symbols and emoji. A native eframe
+app, such as this example, draws those characters with the fonts of the system, through the `system_fonts`
+feature of eframe, on by default. Without it, on the web, and in the snapshot tests, they show as boxes unless
+the app adds a font. egui lays out right-to-left text from left to right.
 
 ## 20. Long words and URLs
 
