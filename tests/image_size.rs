@@ -87,7 +87,9 @@ fn sizes(ctx: &Context, text: &str, place: Place) -> (Vec2, Vec2) {
 
 /// The size that `show` gives the label of `text` in `place`. It also checks that `calculate_size` measures the
 /// same height. The widths can differ: in `calculate_size`, a block that the label culls takes the available
-/// width.
+/// width. A label of only an image narrower than the available width measures the available width, where `show`
+/// gives the width of the image. Before, an image without a size filled the available width, so the widths were
+/// the same.
 fn shown_size(ctx: &Context, text: &str, place: Place) -> Vec2 {
   let (shown, measured) = sizes(ctx, text, place);
   assert!((measured.y - shown.y).abs() < 0.5, "{text:?} in {place:?}: measured {measured:?}, shown {shown:?}");
