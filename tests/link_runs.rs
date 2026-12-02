@@ -5,14 +5,19 @@
 use std::cell::RefCell;
 
 use egui::text::LayoutJob;
-use egui::{pos2, vec2, Color32, Context, FontId, Id, RawInput, Rect, Response, TextFormat, Ui, Vec2};
+use egui::{
+  pos2, vec2, Color32, Context, FontFamily, FontId, Id, RawInput, Rect, Response, Stroke, TextFormat, Ui, Vec2,
+};
 use egui_markdown::{InlineWidgetRow, LinkHandler, MarkdownLabel};
 
 /// A handler that records each call that shows a link, with its text. A `block:` link is a block widget, an
-/// `inline:` link an inline widget, and a `custom:` link has the sections of `layout_link`.
+/// `inline:` link an inline widget, a `slot:` link an inline widget with the placeholder of the label, and a
+/// `custom:` link has the sections of `layout_link`. A `fontdep:` link has the sections of `layout_link` only in a
+/// proportional font, and the handler records the fonts that it gets.
 #[derive(Default)]
 struct Recorder {
   calls: RefCell<Vec<(&'static str, String)>>,
+  fonts: RefCell<Vec<FontId>>,
 }
 
 impl Recorder {
@@ -24,6 +29,14 @@ impl Recorder {
 impl LinkHandler for Recorder {
   fn layout_link(&self, _ui: &Ui, text: &str, href: &str, job: &mut LayoutJob, font: &FontId, color: Color32) -> bool {
     self.record("layout_link", text);
+    if href.starts_with("fontdep:") {
+      self.fonts.borrow_mut().push(font.clone());
+      if font.family == FontFamily::Proportional {
+        job.append(text, 0.0, TextFormat::simple(font.clone(), color));
+        return true;
+      }
+      return false;
+    }
     if href.starts_with("custom:") || href.starts_with("inline:") {
       job.append(text, 0.0, TextFormat::simple(font.clone(), color));
       return true;
@@ -32,7 +45,7 @@ impl LinkHandler for Recorder {
   }
 
   fn inline_widget_size(&self, href: &str, font: &FontId) -> Option<Vec2> {
-    href.starts_with("inline:").then(|| vec2(10.0, font.size))
+    (href.starts_with("inline:") || href.starts_with("slot:")).then(|| vec2(10.0, font.size))
   }
 
   fn paint_inline_widget(&self, _ui: &mut Ui, text: &str, _href: &str, _font: &FontId, _rows: &[InlineWidgetRow]) {
@@ -101,4 +114,53 @@ fn a_formatted_link_with_the_sections_of_layout_link_is_laid_out_once() {
 #[test]
 fn a_formatted_plain_link_asks_layout_link_once() {
   assert_calls("Before [**Bold** plain](https://example.com) after.", &[("layout_link", "Bold plain")]);
+}
+
+/// The fonts that the handler got for the link of `md`.
+fn fonts(md: &str) -> Vec<FontId> {
+  let ctx = Context::default();
+  let recorder = Recorder::default();
+  let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 400.0));
+  let mut output = ctx.run_ui(RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+    MarkdownLabel::new(Id::NULL.with("link_runs"), md).link_handler(&recorder).show(ui);
+  });
+  output.textures_delta.clear();
+  recorder.fonts.into_inner()
+}
+
+/// The handler gets the font of the text around the link, also when all the text of the link is inline code, as
+/// in `` [`code`](url) ``. A code span cannot hold a link, so code in a link is never the style around it.
+#[test]
+fn a_link_of_inline_code_reaches_the_handler_in_the_font_around_it() {
+  let body = FontId::proportional(egui::Style::default().text_styles[&egui::TextStyle::Body].size);
+  for md in ["Before [`code`](fontdep:x) after.", "Before [**`x`**](fontdep:x) after."] {
+    assert_eq!(fonts(md), std::slice::from_ref(&body), "{md:?}");
+  }
+  let heading = fonts("# Heading [`code`](fontdep:x)");
+  assert!(heading.len() == 1 && heading[0].family == FontFamily::Proportional, "a link in a heading: {heading:?}");
+  assert!(heading[0].size > body.size, "a link in a heading has the size of the heading: {heading:?}");
+}
+
+/// The transparent placeholder of an inline widget has no strikethrough, italics or background from the runs of
+/// the link, which would show around the widget.
+#[test]
+fn the_placeholder_of_an_inline_widget_has_no_decoration_from_the_link() {
+  for md in ["A [~~gone~~](slot:x) b", "A [*slant*](slot:x) b", "A [`code`](slot:x) b", "A [**`x`** ~~y~~](slot:x) b"] {
+    let ctx = Context::default();
+    let recorder = Recorder::default();
+    let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 400.0));
+    let mut sections = Vec::new();
+    let mut output = ctx.run_ui(RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+      let (_, galley, _) = MarkdownLabel::new(Id::NULL.with("slot"), md).link_handler(&recorder).layout_in_ui(ui);
+      sections = galley.job.sections.clone();
+    });
+    output.textures_delta.clear();
+    let placeholders: Vec<_> = sections.iter().filter(|s| s.format.color == Color32::TRANSPARENT).collect();
+    assert_eq!(placeholders.len(), 1, "{md:?}: one placeholder");
+    let format = &placeholders[0].format;
+    assert_eq!(format.strikethrough, Stroke::NONE, "{md:?}: the strikethrough of the placeholder");
+    assert_eq!(format.underline, Stroke::NONE, "{md:?}: the underline of the placeholder");
+    assert!(!format.italics, "{md:?}: the placeholder is not italic");
+    assert_eq!(format.background, Color32::TRANSPARENT, "{md:?}: the background of the placeholder");
+  }
 }

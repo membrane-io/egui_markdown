@@ -163,10 +163,15 @@ fn append_handler_link(
       }
       added
     } else {
+      // The placeholder is transparent, with no italics, background or line, which would show around the widget.
       let format = TextFormat {
         font_id: FontId::monospace(font_id.size),
         color: Color32::TRANSPARENT,
         line_height: Some(widget_size.y),
+        italics: false,
+        background: Color32::TRANSPARENT,
+        underline: Stroke::NONE,
+        strikethrough: Stroke::NONE,
         ..base_format.clone()
       };
       push_section(job, text, 0.0, format);
@@ -238,8 +243,10 @@ pub(crate) fn link_text<'t>(
   }
 }
 
-/// The style of the whole link of the runs `runs`: the style that all its runs have, which is the style around
-/// the link.
+/// The style of the whole link of the runs `runs`, which the [`LinkHandler`] gets: the style around the link, and
+/// the bold and the italic that cover all the text of the link. Inline code and strikethrough are never part of
+/// it. A code span cannot hold a link, so code in a link is always inside it, and the handler shows a link that it
+/// takes over in a font of text, as before the link had runs.
 fn link_runs_style(tokens: &[Token<'_>], runs: std::ops::RangeInclusive<usize>) -> crate::types::TokenStyle {
   let mut styles = tokens[runs].iter().filter_map(|token| match token {
     Token::Link { style, .. } => Some(style),
@@ -249,9 +256,9 @@ fn link_runs_style(tokens: &[Token<'_>], runs: std::ops::RangeInclusive<usize>) 
   for style in styles {
     common.bold &= style.bold;
     common.italic &= style.italic;
-    common.strikethrough &= style.strikethrough;
-    common.inline_code &= style.inline_code;
   }
+  common.inline_code = false;
+  common.strikethrough = false;
   common
 }
 

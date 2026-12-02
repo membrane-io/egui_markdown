@@ -63,8 +63,11 @@ use std::ops::Range;
 /// - **Formatted link**: formatting in the text of a link, as in `[**bold** text](url)`, does not split it for
 ///   the handler. The label calls [`Self::is_block_widget`], [`Self::inline_widget_size`] and
 ///   [`Self::layout_link`] once for the link, with its whole text, `bold text`, and a click reaches
-///   [`Self::click`] with that text. When the handler takes the link over, the label shows the sections of the
-///   handler, without the formatting. Else each run shows in its own style.
+///   [`Self::click`] with that text. The `font` of [`Self::inline_widget_size`] and [`Self::layout_link`] is the
+///   font of the text around the link, with the bold and the italic that cover all the text of the link, as in
+///   `[**bold text**](url)`. Inline code and strikethrough in the link never reach the handler, so
+///   ``[`code`](url)`` gets the font of the text around it. When the handler takes the link over, the label shows
+///   the sections of the handler, without the formatting of the runs. Else each run shows in its own style.
 /// - **Cache**: the label caches its layout. [`Self::id`] is part of the cache key. A handler that changes how
 ///   it lays out a link, or which images it loads, changes its id.
 pub trait LinkHandler {

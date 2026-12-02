@@ -36,7 +36,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   gives a token for `bold` and one for ` text`, each with its own `TokenStyle`, where it gave one token with the
   text `bold text` and the style around the link. Outside a table, two links next to each other have an empty
   `Token::Text` between them, so that the tokens of one link are the link tokens next to each other. The
-  `LinkHandler` still sees each link once, with its whole text. ([#67])
+  `LinkHandler` still sees each link once, with its whole text, and with the font of the text around the link and
+  the bold and the italic that cover all its text. Inline code and strikethrough in the link do not reach the
+  handler. ([#67])
 
 ### Fixed
 
