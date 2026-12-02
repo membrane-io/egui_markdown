@@ -323,6 +323,24 @@ struct Fence<'s> {
 }
 
 /// The fences of a text, one line at a time.
+///
+/// The scan follows list items by column, and it differs from pulldown-cmark in these places:
+///
+/// - A lazy line of a paragraph does not end its list item, but the scan takes it as the end. A fence later in the
+///   item can then look like indented code, and so can a fence in a footnote definition, because the scan does not
+///   know footnotes. While such a fence streams, the inline heal can add a closer, such as a backtick for the run of
+///   the fence, inside the code. The same happens to an indented code block that starts with a run of backticks.
+///   0.2.0 took these runs as fences and added no backtick.
+/// - A list marker that cannot interrupt a paragraph, as in `` Text\n2. ``` ``, still opens an item, so the line
+///   shows an empty code block until the next line arrives.
+/// - A thematic break made of list markers, such as `- - -`, opens list items, so a run indented 4 columns below it
+///   opens a fence.
+/// - A line that starts an inline code span after a list marker, such as `` - ```x``` ``, is a fence until its
+///   closing run arrives, so it shows an empty code block for a few frames.
+/// - A list item with a content column of 64 or more has no bit, so the scan takes the lines after its first line as
+///   outside it.
+/// - A run in an HTML block, as in `` <div>\n``` ``, opens a fence, so heal adds a closing fence, which shows as an
+///   empty code block also when the reply is complete.
 #[derive(Clone, Copy, Default)]
 struct FenceScan<'s> {
   /// The open fence.
