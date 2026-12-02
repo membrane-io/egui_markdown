@@ -7,8 +7,10 @@ use std::cell::RefCell;
 use std::sync::Arc;
 
 use egui::epaint::text::PlacedRow;
-use egui::text::LayoutJob;
-use egui::{pos2, vec2, Context, Galley, Id, Pos2, RawInput, Rect, UiBuilder, Vec2};
+use egui::text::{ByteIndex, LayoutJob, LayoutSection, TextFormat};
+use egui::{
+  pos2, vec2, Color32, Context, CornerRadius, Galley, Id, Margin, Pos2, RawInput, Rect, Stroke, UiBuilder, Vec2,
+};
 use egui_kittest::Harness;
 use egui_markdown::MarkdownLabel;
 
@@ -100,6 +102,40 @@ fn inline_code_keeps_its_width_while_it_fades_in() {
 #[test]
 fn a_word_keeps_its_kerning_while_it_fades_in() {
   assert_fade_moves_nothing("Text", 600.0);
+}
+
+/// The reason that the fade keeps a section with a background whole, as the `map_job` docs give it: egui paints
+/// one background behind the pieces of a split section, with one set of corners and one stroke, but each piece
+/// takes the left and right `background_margin` in the layout.
+#[test]
+fn a_split_background_paints_as_one_but_takes_its_margin_for_each_piece() {
+  let format = |margin: i8| TextFormat {
+    background: Color32::GRAY,
+    background_corner_radius: CornerRadius::same(4),
+    background_stroke: Stroke::new(1.0, Color32::RED),
+    background_margin: Margin::symmetric(margin, 0),
+    ..Default::default()
+  };
+  // The job of "inline code" in one section, or split into two at the start of "code".
+  let job = |format: TextFormat, split: bool| {
+    let mut job = LayoutJob { text: "inline code".to_owned(), ..Default::default() };
+    let pieces: &[(usize, usize)] = if split { &[(0, 7), (7, 11)] } else { &[(0, 11)] };
+    for &(start, end) in pieces {
+      let byte_range = ByteIndex(start)..ByteIndex(end);
+      job.sections.push(LayoutSection { leading_space: 0.0, wrap_indent: 0.0, byte_range, format: format.clone() });
+    }
+    job
+  };
+  let ctx = Context::default();
+  let mut output = ctx.run_ui(RawInput::default(), |ui| {
+    let layout = |job: LayoutJob| ui.fonts_mut(|f| f.layout_job(job));
+    let (whole, split) = (layout(job(format(0), false)), layout(job(format(0), true)));
+    assert_eq!(glyphs(&split), glyphs(&whole));
+    assert_eq!(meshes(&split), meshes(&whole), "one background, with one set of corners and one stroke");
+    let (whole, split) = (layout(job(format(2), false)), layout(job(format(2), true)));
+    assert_ne!(glyphs(&split), glyphs(&whole), "the second piece takes the margins again, and moves");
+  });
+  output.textures_delta.clear();
 }
 
 #[test]

@@ -16,7 +16,7 @@ pub const FADE_CHARS: usize = 40;
 /// - A section splits only where a word starts. egui shapes each section on its own, so a split inside a
 ///   word would drop the kerning between the two characters at the split.
 /// - A section with a background, as inline code has, stays whole. Each piece of a split section would take
-///   the left and right margin of the background in the layout, and paint its own corners and stroke.
+///   the left and right margin of the background in the layout.
 pub fn fade_in_newest(mut job: LayoutJob, ahead: usize) -> LayoutJob {
   // The index of the next character of the stream, and of the first character that fades.
   let next = job.text.chars().count() + ahead;

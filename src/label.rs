@@ -617,8 +617,9 @@ impl<'a> MarkdownLabel<'a> {
   ///   the indent of a list item, so a map that drops it moves the item to the left edge.
   /// - Give the `leading_space` of a section to its first piece only, and its `wrap_indent` to each piece.
   /// - Keep a section with a background, as inline code has, in one piece. Each piece of a split section takes
-  ///   the left and right `background_margin` in the layout, and paints its own corner radius and
-  ///   `background_stroke`.
+  ///   the left and right `background_margin` in the layout, so the text after the split moves. egui paints one
+  ///   background behind neighboring pieces with the same background fields, so only a map that changes those
+  ///   fields of a piece, as a fade of the background color does, paints its own corners and stroke.
   /// - Split only where a word starts. egui shapes each section on its own, so a split inside a word drops the
   ///   kerning between the two characters at the split.
   ///
