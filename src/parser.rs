@@ -920,16 +920,18 @@ fn blank_row_before_markers(tokens: &mut Vec<Token<'_>>) {
   }
 }
 
-/// Start a paragraph or an HTML block, in `item_depth` list items and `list_depth` lists.
-fn start_text_block(tokens: &mut Vec<Token<'_>>, item_depth: usize, list_depth: usize) {
+/// Start a paragraph, or an HTML block when `paragraph` is false, in `item_depth` list items and `list_depth`
+/// lists.
+fn start_text_block(tokens: &mut Vec<Token<'_>>, paragraph: bool, item_depth: usize, list_depth: usize) {
   let in_list_item = item_depth > 0;
   let after_header_in_list = in_list_item
     && tokens.last().is_some_and(|token| matches!(token, Token::Text { style, .. } if style.heading.is_some()));
 
   let last = tokens.last();
-  if in_list_item && matches!(last, Some(Token::ListMarker { .. } | Token::TaskListMarker { .. })) {
+  if paragraph && in_list_item && matches!(last, Some(Token::ListMarker { .. } | Token::TaskListMarker { .. })) {
     // The text of an item starts on the row of its marker. Only the items of a loose list start with a
-    // paragraph, and these have the space between two paragraphs above them, as on GitHub.
+    // paragraph, and these have the space between two paragraphs above them, as on GitHub. An HTML block that
+    // starts an item does not make the list loose.
     blank_row_before_markers(tokens);
   } else if matches!(last, Some(Token::ListMarker { .. } | Token::TaskListMarker { .. } | Token::FootnoteDef { .. })) {
     // The text of a footnote starts on the row of its label.
@@ -1236,8 +1238,9 @@ fn parse_into<'s>(s: &'s str, tokens: &mut Vec<Token<'s>>) {
       }
 
       Event::Start(tag) => match tag {
+        Tag::Paragraph => start_text_block(tokens, true, item_depth, list_stack.len() - list_base),
         // An HTML block shows as written, as a block of its own, like a paragraph.
-        Tag::Paragraph | Tag::HtmlBlock => start_text_block(tokens, item_depth, list_stack.len() - list_base),
+        Tag::HtmlBlock => start_text_block(tokens, false, item_depth, list_stack.len() - list_base),
         Tag::CodeBlock(code_block_kind) => {
           if item_depth > 0 && is_last_token_list_marker(tokens) {
             // A code block on the line of a marker starts on the row of the marker, at the x of the item text.

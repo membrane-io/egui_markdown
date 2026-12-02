@@ -274,3 +274,15 @@ fn a_wrapped_first_line_of_a_code_block_on_the_marker_line_keeps_its_padding() {
     wrapped.xs[0]
   );
 }
+
+/// An HTML block that starts an item of a tight list starts on the row of the marker, with no space above the item,
+/// as on GitHub. Only a paragraph that starts an item makes the list loose.
+#[test]
+fn an_html_block_that_starts_a_tight_list_item_keeps_the_list_tight() {
+  for (md, above, below) in [("- a\n- <div>x</div>\n- c\n", "a", "<div>"), ("- a\n- <!-- c -->\n- d\n", "a", "<!--")] {
+    let painted = paint(md, 400.0, false);
+    let between = painted.gap(above, below);
+    assert!(between.abs() < 0.5, "{md:?}: {above:?} and {below:?} are {between} apart");
+    assert!(painted.row(below).text.starts_with('•'), "{md:?}: the HTML block is on the row of its bullet");
+  }
+}
