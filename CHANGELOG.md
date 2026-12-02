@@ -17,7 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `showcase` example and `examples/markdown/showcase.md`: one document, in numbered sections, with every
   markdown construct that the crate renders, and controls for each option of the label, for the images, the
   style and a stream of the document. `tests/showcase.rs` snapshots each section, renders each prefix of the
-  document as it streams, and checks that heal keeps the code blocks of each prefix.
+  document as it streams, and checks that heal keeps the code blocks of each prefix. ([#62])
 
 ### Changed
 
@@ -303,3 +303,4 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 [#56]: https://github.com/membrane-io/egui_markdown/pull/56
 [#57]: https://github.com/membrane-io/egui_markdown/pull/57
 [#58]: https://github.com/membrane-io/egui_markdown/pull/58
+[#62]: https://github.com/membrane-io/egui_markdown/pull/62
