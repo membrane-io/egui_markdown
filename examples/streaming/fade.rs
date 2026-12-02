@@ -20,6 +20,10 @@ pub const FADE_CHARS: usize = 40;
 /// - A section with a right-to-left letter, as Hebrew and Arabic have, stays whole. egui guesses the direction of
 ///   each section from its first letter, so a piece that starts with a right-to-left word would reverse the order
 ///   of its glyphs.
+///
+/// A word fades with the alpha of its first character. A section that stays whole, or that has no word start in
+/// the fade, as a paragraph of Chinese or a long URL has, fades with the alpha of its start, so it shows in full
+/// when it starts before the fade. Inline code fades its text, and not its background.
 pub fn fade_in_newest(mut job: LayoutJob, ahead: usize) -> LayoutJob {
   // The index of the next character of the stream, and of the first character that fades.
   let next = job.text.chars().count() + ahead;
