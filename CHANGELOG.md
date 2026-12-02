@@ -14,6 +14,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ImageLoad::Link` shows a link to the image instead, as without the `images` feature, and a click on it
   opens the image. `ImageLoad::Text` shows the alt text as plain text, with no link to the image, which suits
   untrusted text. `ImageLoad` is non-exhaustive, so that a later version can add an answer. ([#57])
+- The `showcase` example and `examples/markdown/showcase.md`: one document, in numbered sections, with every
+  markdown construct that the crate renders, and controls for each option of the label, for the images, the
+  style and a stream of the document. `tests/showcase.rs` snapshots each section, and the sections that wrap the
+  most at a narrow width. It renders the document as it streams, at the end of each line, and checks that heal
+  keeps the code blocks of each prefix that can change them. ([#62])
 
 ### Changed
 
@@ -54,6 +59,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the text of a label that does not hug its content, as wide as the available width, so a button or a chip sized
   from it was too wide. In a label that hugs its content, an image or a table outside the view also took the
   available width. Now each takes the width that it shows at. ([#59])
+- On a wrapped row in a list item or a quote, the hover underline, the hover and click area of a link, inline
+  widgets and task boxes were placed by the width of the row's indent to the left of their text. A click in the
+  indent of a wrapped row, or on text just before a link on it, opened the link, and a click on the end of the
+  link did nothing. They now line up with their text. A pointer between two letters of a link no longer falls
+  through it. ([#63])
 - An image without a size that was outside the view when it finished loading, in a block or in a table cell, kept
   the height of its loading square until it scrolled into the view, as in a streamed reply that the user scrolled
   up from. The label and the scroll bar were too short, and jumped when the image came into the view, and
@@ -327,4 +337,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 [#59]: https://github.com/membrane-io/egui_markdown/pull/59
 [#60]: https://github.com/membrane-io/egui_markdown/pull/60
 [#61]: https://github.com/membrane-io/egui_markdown/pull/61
+[#62]: https://github.com/membrane-io/egui_markdown/pull/62
+[#63]: https://github.com/membrane-io/egui_markdown/pull/63
 [#64]: https://github.com/membrane-io/egui_markdown/pull/64

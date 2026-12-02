@@ -115,7 +115,7 @@ pub fn paint_task_boxes(ui: &Ui, task_boxes: &[(usize, bool, f32)], galley: &Gal
       boxes.next();
       // The layout makes the slot as wide as the box, and the ` ` starts where the slot ends.
       let side = spacing.icon_width * scale;
-      let slot_end = row.glyphs[last - row_chars.start].pos.x;
+      let slot_end = crate::label::glyph_x(row, &row.glyphs[last - row_chars.start]).min;
       let center = origin + vec2(slot_end - side / 2.0, (row.min_y() + row.max_y()) / 2.0);
       paint_task_box(ui, center, checked, scale, spacing, visuals);
     }
