@@ -318,6 +318,8 @@ struct Fence<'s> {
   len: usize,
   /// The text of the line before the run: whitespace, and the markers of the list items that start on the line.
   indent: &'s str,
+  /// The content column of the list item that holds the fence, or 0 outside a list.
+  container: usize,
 }
 
 /// The fences of a text, one line at a time.
@@ -338,22 +340,28 @@ impl<'s> FenceScan<'s> {
   ///
   /// A run can open a fence after the markers of list items. A run indented 4 or more columns past the content
   /// column of its list item, or past the first column outside a list, is a line of an indented code block or of
-  /// a paragraph. A line indented less than the content column of an item ends the item. A lazy line of a
-  /// paragraph does not end the item, but counts as the end here, so a fence later in that item can look like
-  /// indented code. A run after a quote marker opens no fence.
-  fn line(&mut self, line: &'s str) {
-    if let Some(fence) = self.open {
-      let body = line.trim_start_matches([' ', '\t']);
-      let len = body.len() - body.trim_start_matches(fence.marker).len();
-      if len >= fence.len && body[len..].trim().is_empty() {
-        self.open = None;
-      }
-      return;
-    }
+  /// a paragraph. A line indented less than the content column of an item ends the item, and a fence in the item
+  /// with it. A closing run indented 4 or more columns past the content column is code. A run after a quote marker
+  /// opens no fence.
+  ///
+  /// Returns whether `line` is code or the closing run of a fence that was open before it.
+  fn line(&mut self, line: &'s str) -> bool {
     if line.trim().is_empty() {
-      return;
+      return self.open.is_some();
     }
     let (mut column, mut at) = skip_indent(line, 0, 0);
+    if let Some(fence) = self.open {
+      if column >= fence.container {
+        let body = &line[at..];
+        let len = body.len() - body.trim_start_matches(fence.marker).len();
+        if column - fence.container < 4 && len >= fence.len && body[len..].trim().is_empty() {
+          self.open = None;
+        }
+        return true;
+      }
+      // The line ends the list item, and the fence ends with no closing run.
+      self.open = None;
+    }
     if column < 63 {
       self.items &= (2 << column) - 1;
     }
@@ -369,17 +377,18 @@ impl<'s> FenceScan<'s> {
           self.items |= 1 << container;
         }
         if at == line.len() {
-          return;
+          return false;
         }
         continue;
       }
-      let Some(marker) = body.chars().next().filter(|c| matches!(c, '`' | '~')) else { return };
+      let Some(marker) = body.chars().next().filter(|c| matches!(c, '`' | '~')) else { return false };
       let len = body.len() - body.trim_start_matches(marker).len();
       if len >= 3 && !(marker == '`' && body[len..].contains('`')) {
-        self.open = Some(Fence { marker, len, indent: &line[..at] });
+        self.open = Some(Fence { marker, len, indent: &line[..at], container });
       }
-      return;
+      return false;
     }
+    false
   }
 }
 
@@ -525,9 +534,7 @@ fn heal_inline(s: &str) -> (&str, String) {
     line_start += raw.len();
     let line = raw.strip_suffix('\n').map_or(raw, |line| line.strip_suffix('\r').unwrap_or(line));
     let trimmed = line.trim();
-    let was_in_fence = fences.open.is_some();
-    fences.line(line);
-    if was_in_fence || fences.open.is_some() {
+    if fences.line(line) || fences.open.is_some() {
       continue;
     }
     // A blank line, also in a quote, ends the paragraph, and no inline construct continues past it.
@@ -1347,7 +1354,8 @@ fn last_resume_point(s: &str, from: usize) -> Result<Option<ResumePoint>, ()> {
     at += raw.len();
     let line = raw.strip_suffix('\n').unwrap_or(raw);
     let line = line.strip_suffix('\r').unwrap_or(line);
-    if fences.open.is_none() {
+    let in_fence = fences.line(line);
+    if !in_fence {
       let body = line.trim_start_matches(' ');
       if body.starts_with('<') || (body.starts_with('[') && body.contains("]:")) {
         return Err(());
@@ -1356,9 +1364,7 @@ fn last_resume_point(s: &str, from: usize) -> Result<Option<ResumePoint>, ()> {
         last = Some(ResumePoint { byte: line_start, line_end: at });
       }
     }
-    let was_in_fence = fences.open.is_some();
-    fences.line(line);
-    after_blank = !was_in_fence && fences.open.is_none() && line.trim().is_empty();
+    after_blank = !in_fence && fences.open.is_none() && line.trim().is_empty();
   }
   Ok(last)
 }
@@ -2067,6 +2073,51 @@ mod tests {
         let blocks = parse(&healed).tokens.iter().filter(|token| matches!(token, Token::CodeBlock { .. })).count();
         assert_eq!(blocks, usize::from(end >= opened), "{healed:?}");
       }
+    }
+  }
+
+  /// Replies with a fence that ends with no closing fence, at a line indented less than its list item, and a reply
+  /// with a run indented 4 columns in a fence, which is code.
+  const FENCE_ENDS: [&str; 4] = [
+    "- a\n  ```\n  x\nDone.\n\nMore.",
+    "- a\n  ```\n  x\n- b\n  ```\n  y\n  ```\n\nDone.",
+    "- a\n  ```\n  x\n\n```\nTop\n```\n\nEnd.",
+    "```\nx\n    ```\ny\n```\n",
+  ];
+
+  /// The code blocks that pulldown-cmark finds in `md`, each with its text and the number of lists it is in.
+  fn code_blocks_in_lists(md: &str) -> Vec<(usize, String)> {
+    let mut blocks = Vec::new();
+    let mut lists = 0;
+    let mut code: Option<String> = None;
+    let options =
+      Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_FOOTNOTES | Options::ENABLE_TASKLISTS;
+    for event in Parser::new_ext(md, options) {
+      match event {
+        Event::Start(Tag::List(_)) => lists += 1,
+        Event::End(TagEnd::List(_)) => lists -= 1,
+        Event::Start(Tag::CodeBlock(_)) => code = Some(String::new()),
+        Event::Text(text) => code.iter_mut().for_each(|code| code.push_str(&text)),
+        Event::End(TagEnd::CodeBlock) => blocks.push((lists, code.take().unwrap().trim_end().to_owned())),
+        _ => {}
+      }
+    }
+    blocks
+  }
+
+  /// At each prefix of a reply, the healed text has the code blocks that pulldown-cmark finds in the prefix, where
+  /// the end of the text closes an open fence. Heal adds no closing fence to a fence that has ended, so heal of the
+  /// complete reply changes nothing.
+  #[test]
+  fn heal_of_each_prefix_has_the_code_blocks_of_the_prefix() {
+    for reply in FENCE_ENDS {
+      let ends = reply.char_indices().map(|(at, _)| at).skip(1).chain([reply.len()]);
+      for end in ends {
+        let prefix = &reply[..end];
+        let healed = super::heal(prefix);
+        assert_eq!(code_blocks_in_lists(&healed), code_blocks_in_lists(prefix), "{prefix:?} heals to {healed:?}");
+      }
+      assert!(matches!(super::heal(reply), Cow::Borrowed(_)), "{:?}", super::heal(reply));
     }
   }
 

@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use egui::{pos2, vec2, Color32, Context, Galley, Id, Pos2, RawInput, Rect, Shape, TextWrapMode, UiBuilder};
 use egui_markdown::{MarkdownLabel, MarkdownStyle, OverflowWrap};
+use pulldown_cmark::{Event, Options, Parser, Tag};
 
 const CODE: &str = "```rust\nfn main() {}\n```";
 
@@ -281,4 +282,42 @@ fn a_run_of_backticks_in_an_indented_code_block_opens_no_fence() {
     assert_eq!(show(reply, |label| label.heal(true).scroll_code_blocks(scroll)).backgrounds.len(), 1);
   }
   assert!(matches!(egui_markdown::heal(reply), std::borrow::Cow::Borrowed(_)), "{:?}", egui_markdown::heal(reply));
+}
+
+/// Replies with a fence that ends with no closing fence, at a line indented less than its list item, and a reply
+/// with a run indented 4 columns in a fence, which is code.
+const FENCE_ENDS: [&str; 4] = [
+  "- a\n  ```\n  x\nDone.\n\nMore.",
+  "- a\n  ```\n  x\n- b\n  ```\n  y\n  ```\n\nDone.",
+  "- a\n  ```\n  x\n\n```\nTop\n```\n\nEnd.",
+  "```\nx\n    ```\ny\n```\n",
+];
+
+/// The number of code blocks that pulldown-cmark finds in `md`.
+fn code_blocks(md: &str) -> usize {
+  let options =
+    Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_FOOTNOTES | Options::ENABLE_TASKLISTS;
+  Parser::new_ext(md, options).filter(|event| matches!(event, Event::Start(Tag::CodeBlock(_)))).count()
+}
+
+/// A streamed reply shows a box for each code block of the prefix, and no box for a closing fence that heal adds
+/// after a fence has ended.
+#[test]
+fn a_streamed_fence_that_ends_shows_no_second_box() {
+  for reply in FENCE_ENDS {
+    for scroll in [false, true] {
+      let ctx = Context::default();
+      let ends = reply.char_indices().map(|(at, _)| at).skip(1).chain([reply.len()]);
+      for end in ends {
+        let prefix = &reply[..end];
+        let shown = show_in(&ctx, prefix, |label| label.heal(true).scroll_code_blocks(scroll));
+        assert_eq!(
+          shown.backgrounds.len(),
+          code_blocks(prefix),
+          "{prefix:?}, scroll {scroll}: {:?}",
+          shown.backgrounds
+        );
+      }
+    }
+  }
 }
