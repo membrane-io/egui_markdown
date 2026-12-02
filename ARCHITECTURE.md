@@ -101,26 +101,32 @@ lays out a small probe job once per pass, and gives a new epoch when egui return
 ## Incremental parse and heal
 
 A **resume point** is a line where a parse can start again with no state from the text before it: a line in
-the first column, after a blank line, outside a code fence, that starts neither a list item nor a quote.
-`ParseState` keeps the owned tokens, the last resume point, the index of its first token, and the text up to
-the end of its line. When the next text starts with that text, `ParseState::parse` keeps the tokens before
+the first column, after a blank line, outside a code fence, that starts neither a list item nor a quote, where
+the parse starts a block at the top level. The heal scan picks the lines that can be resume points, so that heal
+changes no text before one. The parse keeps those where pulldown-cmark starts a block at the top level: no code
+block, HTML block, list, quote or footnote definition is open there. The scan alone cannot decide it, because it
+does not know HTML blocks, and it reads a few lines otherwise than pulldown-cmark, such as a lazy line in a list
+item. `ParseState` keeps the owned tokens, the last resume point, the index of its first token, and the text up
+to the end of its line. When the next text starts with that text, `ParseState::parse` keeps the tokens before
 the index and parses only from the resume point, in one parse that also finds the next resume points and the
 index of the first token of each. The last two kept tokens seed the parse, because they decide the breaks
 before the next block.
 
-An HTML block that starts with `<!--`, `<pre`, `<script`, `<style`, `<textarea`, `<?`, `<!` and a letter, or
-`<![CDATA[` runs past blank lines to the line of its end, such as `-->`, so it holds no resume point. Other
-HTML blocks end at a blank line.
-
 Labels tie the text on the two sides of a resume point. A link reference definition (`[a]: url`) makes each
 `[a]` into a link, also before the definition, and a footnote definition (`[^1]: note`) makes each `[^1]`
-into a footnote. `Labels` holds the labels that the kept text defines, and the labels that it uses without a
-definition, each with the target that a later definition gave it at the parse. The parse of the end notes its
-definitions and uses: pulldown-cmark gives the link definitions and the footnote definitions, the uses of link
-references with a definition, and through its broken-link callback, the uses without one. A use of a footnote
-without a definition is text, so a scan of the text finds each `[^`. When the end uses a label that the kept text
-defines, or gives a label that the kept text uses another target, the text is parsed whole. The new resume
-point is the last one that no label ties: no definition before it with a use after it.
+into a footnote. `Labels` holds the labels that the kept text defines, with the target of each, and the labels
+that it uses without a definition, each with the target that a later definition gave it at the parse. Labels
+match as in pulldown-cmark: without case, and with each run of ASCII whitespace as one space. The parse of the
+end notes its definitions and uses: pulldown-cmark gives the link definitions and the footnote definitions, the
+uses of link references with a definition, and through its broken-link callback, the uses without one. The
+callback also gives such a use the target of a link definition of the kept text, so a link definition at the top
+of a reply ties nothing. A use of a footnote without a definition is text, and pulldown-cmark cannot get a
+footnote definition from outside the text, so a scan of the text finds each `[^`. The text is parsed whole,
+with no parse of the end first, when the end uses a footnote that the kept text defines. It is parsed whole
+after the parse of the end when the end gives a label that the kept text defines or uses another target, or
+when the reference links of the text expand more than 100 000 bytes, the least expansion limit of
+pulldown-cmark, which a parse of the end would count from 0. The new resume point is the last one that no
+footnote ties: no footnote definition before it with a use after it.
 
 Heal changes only the text after the last blank line outside a fence. So the text before a resume point
 heals to itself, and `ParseState::heal` heals only the end of the text.

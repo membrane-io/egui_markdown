@@ -34,8 +34,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a browser, and shrinks only to the available width. ([#59])
 - A streamed reply with a footnote, a link reference definition, or a line that starts with `<` no longer makes
   each later frame parse the whole text. The incremental parse now starts again after an HTML block once the
-  block ends, and after a definition once no later text uses its label. On a reply of 16 KB with a footnote near its start,
-  a frame took 154 µs on average to heal and parse, and now takes 5 µs, as without the footnote. ([#66])
+  block ends, after a link reference definition, and after a footnote definition once no later text uses its
+  label. On a reply of 16 KB with a footnote near its start, a frame took 154 µs on average to heal and parse,
+  and now takes 5 µs, as without the footnote. ([#66])
+- `Token::CodeBlock::language` is the first word of the info string of the fence, up to ASCII whitespace or a
+  comma, and no longer the whole info string, so `parse` no longer gives the words after the language, such as
+  the `ignore` of `` ```rust ignore ``. ([#66])
 
 ### Fixed
 
@@ -79,8 +83,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   quotes and list items in quotes, and closes the fence with the quote markers of its opening line. ([#66])
 - The language of a code block was its whole info string, so a fence such as `` ```rust ignore `` or
   `` ```rust,ignore `` had no syntax colors, and `MarkdownLabel::code_block_buttons` got `rust ignore` as the
-  language. The language is now the first word of the info string, as on GitHub, up to a space or a comma, as in
-  rustdoc. ([#66])
+  language. The language is now the first word of the info string, as on GitHub, up to whitespace or a comma, as
+  in rustdoc. ([#66])
+- Heal took a run of backticks or tildes with a tab or a no-break space after it as the closing fence of a code
+  block, where pulldown-cmark takes the run as code. While the code block streamed, heal could add an inline
+  closer, such as a backtick, to its code. ([#66])
+- The incremental parse of a streamed reply could differ from a full parse of the same text, and the label showed
+  a later paragraph as text where it was code, or code where it was text, until the reply changed: after a
+  closing fence with a tab or a no-break space after it, after a line that ends with a lone `\r`, and after a
+  fence on a list marker that cannot interrupt a paragraph, as in `` Text\n2. ``` ``. The incremental parse now
+  starts again only where pulldown-cmark starts a block. ([#66])
 
 ## [0.2.0] - 2026-12-01
 
