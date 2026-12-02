@@ -112,10 +112,15 @@ impl<'s> OpenLink<'s> {
   }
 }
 
-/// An emphasis that starts or ends in `link` changes the style of the text of the link after it to `style`, as on
-/// GitHub. The caller gives no link in the alt text of an image, where the style does not show.
-fn restyle_link<'s>(link: Option<&mut OpenLink<'s>>, style: &TokenStyle, tokens: &mut Vec<Token<'s>>) {
-  if let Some(link) = link {
+/// An emphasis that starts or ends in the open `link` changes the style of the text of the link after it to
+/// `style`, as on GitHub. In the alt text of an image, at an `image_depth` above 0, the style does not show.
+fn restyle_link<'s>(
+  link: &mut Option<OpenLink<'s>>,
+  image_depth: usize,
+  style: &TokenStyle,
+  tokens: &mut Vec<Token<'s>>,
+) {
+  if let Some(link) = link.as_mut().filter(|_| image_depth == 0) {
     link.restyle(style, tokens);
   }
 }
@@ -1315,15 +1320,15 @@ fn parse_into<'s>(s: &'s str, tokens: &mut Vec<Token<'s>>) {
         }
         Tag::Emphasis => {
           current_style.italic = true;
-          restyle_link(link.as_mut().filter(|_| image_depth == 0), &current_style, tokens);
+          restyle_link(&mut link, image_depth, &current_style, tokens);
         }
         Tag::Strong => {
           current_style.bold = true;
-          restyle_link(link.as_mut().filter(|_| image_depth == 0), &current_style, tokens);
+          restyle_link(&mut link, image_depth, &current_style, tokens);
         }
         Tag::Strikethrough => {
           current_style.strikethrough = true;
-          restyle_link(link.as_mut().filter(|_| image_depth == 0), &current_style, tokens);
+          restyle_link(&mut link, image_depth, &current_style, tokens);
         }
         // CommonMark makes a link in the description of an image part of the alt text.
         Tag::Link { dest_url, title, .. } => {
@@ -1395,15 +1400,15 @@ fn parse_into<'s>(s: &'s str, tokens: &mut Vec<Token<'s>>) {
         }
         TagEnd::Emphasis => {
           current_style.italic = false;
-          restyle_link(link.as_mut().filter(|_| image_depth == 0), &current_style, tokens);
+          restyle_link(&mut link, image_depth, &current_style, tokens);
         }
         TagEnd::Strong => {
           current_style.bold = false;
-          restyle_link(link.as_mut().filter(|_| image_depth == 0), &current_style, tokens);
+          restyle_link(&mut link, image_depth, &current_style, tokens);
         }
         TagEnd::Strikethrough => {
           current_style.strikethrough = false;
-          restyle_link(link.as_mut().filter(|_| image_depth == 0), &current_style, tokens);
+          restyle_link(&mut link, image_depth, &current_style, tokens);
         }
         TagEnd::Link => {
           if image_depth == 0 {

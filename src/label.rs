@@ -1014,13 +1014,7 @@ impl<'a> MarkdownLabel<'a> {
           after_block(&mut i, &mut text_start, end, ui);
         }
         Token::CodeBlock { text, language } if self.scroll_code_blocks => {
-          // The marker before a code block in a list item gives the x of the block: the empty marker that the
-          // parser puts before it, which is not text, so the flush leaves it out, or the marker of an item that
-          // starts with the block, which shows left of it.
-          let previous = i.checked_sub(1).filter(|&p| p >= text_start).map(|p| &tokens[p]);
-          let indent = item_block_indent(ui, previous, font, 0, style);
-          let markers = markers_before_block(tokens, text_start, i);
-          let text_end = markers.or(indent.map(|_| i - 1)).unwrap_or(i);
+          let (indent, markers, text_end) = item_block(ui, tokens, text_start, i, font, style);
           let had_content = text_start < text_end;
           self.flush_text_range(ui, tokens, font, color, text_start, text_end, style, revision, out);
           before_block(had_content, ui);
@@ -1136,12 +1130,7 @@ impl<'a> MarkdownLabel<'a> {
           after_block(&mut i, &mut text_start, end, ui);
         }
         Token::BlockquoteStart => {
-          // The marker before a quote in a list item gives the x of the quote, as for a code block. The markers
-          // of an item that starts with the quote show on the row of its first line.
-          let previous = i.checked_sub(1).filter(|&p| p >= text_start).map(|p| &tokens[p]);
-          let item_indent = item_block_indent(ui, previous, font, 0, style);
-          let markers = markers_before_block(tokens, text_start, i);
-          let text_end = markers.or(item_indent.map(|_| i - 1)).unwrap_or(i);
+          let (item_indent, markers, text_end) = item_block(ui, tokens, text_start, i, font, style);
           let had_content = text_start < text_end;
           self.flush_text_range(ui, tokens, font, color, text_start, text_end, style, revision, out);
           before_block(had_content, ui);
@@ -1667,6 +1656,28 @@ impl<'a> MarkdownLabel<'a> {
     crate::layout::open_link(ui, response, self.link_handler, &text, href);
     true
   }
+}
+
+/// Where the block `tokens[block]`, a code block or a quote after the text that starts at `text_start`, goes in a
+/// list item: the x of the item text, the start of the markers that show left of the block, and the end of the text
+/// before the block.
+///
+/// The marker before the block gives the x: the empty marker that the parser puts before a later block of an item,
+/// which is not text, so the text before the block ends before it, or the markers of an item that starts with the
+/// block, which show on the row of its first line, so the text ends before them.
+fn item_block(
+  ui: &Ui,
+  tokens: &[Token<'_>],
+  text_start: usize,
+  block: usize,
+  font: &FontId,
+  style: &MarkdownStyle,
+) -> (Option<f32>, Option<usize>, usize) {
+  let previous = block.checked_sub(1).filter(|&p| p >= text_start).map(|p| &tokens[p]);
+  let indent = item_block_indent(ui, previous, font, 0, style);
+  let markers = markers_before_block(tokens, text_start, block);
+  let text_end = markers.or(indent.map(|_| block - 1)).unwrap_or(block);
+  (indent, markers, text_end)
 }
 
 /// The start of the list markers right before the block `tokens[block]`, after `start`, when the last of them has
