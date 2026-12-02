@@ -6,13 +6,18 @@
 //! has the procedure.
 //!
 //! The parse of each prefix is in `an_incremental_parse_matches_a_full_parse_at_every_prefix` in
-//! `src/parser.rs`, which streams each document of `examples/markdown`, this one too.
+//! `src/parser.rs`, which streams each document of `examples/markdown`, and this one up to its section on links.
 //!
 //! `the_heal_of_each_prefix_has_the_code_blocks_of_the_prefix` checks that heal keeps the code blocks of each
 //! prefix, with their text and the lists around them.
+//!
+//! The streaming and the heal tests are slow, and the same with each feature, so they run only with the `images`
+//! feature: `cargo test --features images --test showcase`. The tests named `known_bug_` pin bugs that the other
+//! tests work around. Each fails once its bug is fixed, and says which workaround to remove.
 
-use egui::{vec2, Context, Id, RawInput, Rect, UiBuilder, Vec2};
-use egui_markdown::{heal, parse, ImageLoad, MarkdownLabel, Token};
+use egui::text::LayoutJob;
+use egui::{vec2, Color32, Context, FontId, Id, RawInput, Rect, Ui, UiBuilder, Vec2};
+use egui_markdown::{heal, parse, ImageLoad, LinkHandler, LinkStyle, MarkdownLabel, Token};
 use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
 // The tests use the handler and the embedded image of the example, but not each method of the handler.
@@ -147,18 +152,38 @@ fn ends_in_a_code_block_in_a_quote(md: &str) -> bool {
   ends_in_quote
 }
 
-/// At each prefix of the document, the healed text has the code blocks that pulldown-cmark finds in the prefix,
-/// where the end of the text closes an open fence: no code block goes away, moves out of its list, or gains text.
+/// Whether the heal test checks the prefix that ends at `end`. A code block appears, goes away or moves into or out
+/// of a list only when one of these characters arrives: a backtick or a tilde of a fence, a newline, a space of
+/// indent, a quote marker, a list marker and its space, or the first character of a line after its indent and
+/// quote markers, which starts an indented code block. A check of every prefix finds the same changes of the code
+/// blocks of the showcase at these prefixes, about a quarter of them, so the test checks only these.
+fn heal_checks(prefix: &str) -> bool {
+  let last = prefix.chars().next_back().unwrap();
+  let line = &prefix[prefix.rfind('\n').map_or(0, |at| at + 1)..];
+  matches!(last, '`' | '~' | '\n' | ' ' | '>' | '-' | '*' | '+' | '.' | ')')
+    || line.trim_start_matches([' ', '\t', '>']).chars().count() == 1
+}
+
+/// At each prefix of the document that [`heal_checks`] picks, the healed text has the code blocks that
+/// pulldown-cmark finds in the prefix, where the end of the text closes an open fence: no code block goes away,
+/// moves out of its list, or gains text.
 ///
-/// Heal does not find a fence in a quote, as in `> ```rust`, so the test skips a prefix that ends in one. Heal takes
-/// the run of the opening fence as a run of inline markers at the end of the text and removes it, and then closes
-/// the code of each line as inline code, so the code block shows a backtick at its end while it streams.
+/// Heal does not find a fence in a quote, as in `> ```rust`, so the test skips a prefix that ends in one.
+/// `known_bug_heal_does_not_find_a_fence_in_a_quote` pins that bug.
+///
+/// The test does not depend on the features, so it runs only in the test run with the `images` feature, as the
+/// CI does, and `./check.sh`.
 #[test]
+#[cfg_attr(not(feature = "images"), ignore = "slow and the same with each feature, so it runs with `images`")]
 fn the_heal_of_each_prefix_has_the_code_blocks_of_the_prefix() {
   let mut failures = Vec::new();
   let mut skipped = 0;
   for end in SHOWCASE.char_indices().map(|(at, _)| at).skip(1).chain([SHOWCASE.len()]) {
     let prefix = &SHOWCASE[..end];
+    if !heal_checks(prefix) {
+      continue;
+    }
+    // Remove this skip once `known_bug_heal_does_not_find_a_fence_in_a_quote` fails.
     if ends_in_a_code_block_in_a_quote(prefix) {
       skipped += 1;
       continue;
@@ -172,13 +197,27 @@ fn the_heal_of_each_prefix_has_the_code_blocks_of_the_prefix() {
       ));
     }
   }
-  assert!(skipped < 300, "skipped {skipped} prefixes in a code block in a quote");
+  assert!(skipped < 100, "skipped {skipped} prefixes in a code block in a quote");
   assert!(
     failures.is_empty(),
     "{} failures, the first ones:\n{}",
     failures.len(),
     failures[..failures.len().min(100)].join("\n")
   );
+}
+
+/// A known bug: heal does not find a fence in a quote. It takes the run of the opening fence as a run of inline
+/// markers at the end of the text and removes it, and then closes the code of each line as inline code, so the
+/// code block shows a backtick at its end while it streams, or goes away.
+///
+/// The test pins the output of today. Once it fails, heal finds the fence: remove the skip of a code block in a
+/// quote in `the_heal_of_each_prefix_has_the_code_blocks_of_the_prefix`, and this test.
+#[test]
+fn known_bug_heal_does_not_find_a_fence_in_a_quote() {
+  assert_eq!(heal("> ```rust"), "> ```rust`");
+  assert_eq!(heal("> ```"), "> ");
+  assert_eq!(heal("> ```rust\n> let x"), "> ```rust\n> let x`");
+  assert_eq!(heal("> ```rust\n> let x = 1;\n> ```"), "> ```rust\n> let x = 1;\n> ");
 }
 
 /// Run one frame of `f` in a child `Ui` over a screen of `size`.
@@ -199,40 +238,76 @@ fn context() -> Context {
   ctx
 }
 
+/// The handler of the example, without its inline widgets, so that a status badge shows as the text of the
+/// badge. A label that culls gets the height of an inline widget wrong, which
+/// `known_bug_a_culled_label_leaves_out_the_height_of_an_inline_widget` pins, so the streaming test compares
+/// heights with this handler. Remove it once that test fails.
+struct NoInlineWidgets(handler::Handler);
+
+impl LinkHandler for NoInlineWidgets {
+  fn link_style(&self, href: &str) -> Option<LinkStyle> {
+    self.0.link_style(href)
+  }
+
+  fn hover_text(&self, href: &str) -> Option<String> {
+    self.0.hover_text(href)
+  }
+
+  fn layout_link(&self, ui: &Ui, text: &str, href: &str, job: &mut LayoutJob, font: &FontId, color: Color32) -> bool {
+    self.0.layout_link(ui, text, href, job, font, color)
+  }
+
+  fn is_block_widget(&self, href: &str) -> bool {
+    self.0.is_block_widget(href)
+  }
+
+  fn block_widget(&self, ui: &mut Ui, text: &str, href: &str) -> Option<egui::Response> {
+    self.0.block_widget(ui, text, href)
+  }
+
+  fn load_image(&self, url: &str) -> ImageLoad {
+    self.0.load_image(url)
+  }
+
+  fn id(&self) -> u64 {
+    1000 + self.0.id()
+  }
+}
+
 /// Render the prefixes of the document in order, as a label sees a reply arrive. At each rendered prefix, with
 /// `heal(true)`:
 ///
 /// - `calculate_size` measures the height that `show` allocates. The measured width is the width of the
 ///   content, which can differ from the width that `show` allocates, so only the heights must agree.
-/// - Every `FRESH_STRIDE` characters, a new label of the prefix, which has no cache, has the height of the label
-///   that streamed to it.
+/// - Every `FRESH_STRIDE` characters, and at the end, a new label of the prefix, which has no cache, has the
+///   height of the label that streamed to it.
 ///
-/// Each prefix is healed and parsed. Rendering each one is slow, so the test renders every prefix that ends
-/// after a newline or an ASCII punctuation character, where markdown changes its meaning, and every `STRIDE`th
-/// prefix.
+/// Rendering each prefix is slow, so the test renders each prefix that ends a line, every `STRIDE`th prefix, and
+/// the prefixes of the fresh labels. `an_incremental_parse_matches_a_full_parse_at_every_prefix` in
+/// `src/parser.rs` and `the_heal_of_each_prefix_has_the_code_blocks_of_the_prefix` check the heal and the parse
+/// of the prefixes.
 ///
-/// Once a status badge of section 21 arrives, the heights of `show` and `calculate_size` differ by a few points
-/// for each row with a badge, in a document that has a block before the badge and that ends below the screen, so
-/// the test compares no heights from there. A label culls a range of text below the screen with a size that
-/// leaves out the taller row of an inline widget.
+/// The label has the handler of the example without its inline widgets, [`NoInlineWidgets`].
+///
+/// The test does not depend on the features, so it runs only in the test run with the `images` feature, as the
+/// CI does, and `./check.sh`.
 #[test]
+#[cfg_attr(not(feature = "images"), ignore = "slow and the same with each feature, so it runs with `images`")]
 fn every_prefix_of_the_showcase_streams() {
   const STRIDE: usize = 32;
   const FRESH_STRIDE: usize = 400;
 
-  let handler = handler::Handler::new(ImageLoad::Load, ImageLoad::Text);
+  let handler = NoInlineWidgets(handler::Handler::new(ImageLoad::Load, ImageLoad::Text));
   let ctx = context();
   let screen = vec2(480.0, 800.0);
   let ends: Vec<usize> = SHOWCASE.char_indices().map(|(at, _)| at).skip(1).chain([SHOWCASE.len()]).collect();
   let mut rendered = 0;
+  let mut fresh_checks = 0;
   let mut failures = Vec::new();
   for (index, &end) in ends.iter().enumerate() {
     let prefix = &SHOWCASE[..end];
-    let healed = heal(prefix);
-    let _ = parse(&healed);
-
-    let last = prefix.chars().next_back().unwrap();
-    if index % STRIDE != 0 && !(last == '\n' || last.is_ascii_punctuation()) && end != SHOWCASE.len() {
+    let check_fresh = index % FRESH_STRIDE == 0 || end == SHOWCASE.len();
+    if !(prefix.ends_with('\n') || index % STRIDE == 0 || check_fresh) {
       continue;
     }
     rendered += 1;
@@ -245,14 +320,12 @@ fn every_prefix_of_the_showcase_streams() {
       heights = (measured.y, ui.min_rect().bottom() - top);
     });
     let (measured, shown) = heights;
-    if prefix.contains("](status://") {
-      continue;
-    }
     if (measured - shown).abs() > 0.5 {
       let tail = &prefix[prefix.floor_char_boundary(end.saturating_sub(60))..];
       failures.push(format!("at byte {end}, calculate_size measured {measured} and show allocated {shown}: {tail:?}"));
     }
-    if index % FRESH_STRIDE == 0 || end == SHOWCASE.len() {
+    if check_fresh {
+      fresh_checks += 1;
       let mut fresh = 0.0;
       frame(&ctx, screen, |ui| {
         let top = ui.min_rect().top();
@@ -265,12 +338,67 @@ fn every_prefix_of_the_showcase_streams() {
     }
   }
   assert!(rendered > ends.len() / STRIDE, "rendered {rendered} prefixes");
+  assert_eq!(fresh_checks, ends.len().div_ceil(FRESH_STRIDE) + 1, "the checks of a new label");
   assert!(
     failures.is_empty(),
     "{} failures, the first ones:\n{}",
     failures.len(),
     failures[..failures.len().min(100)].join("\n")
   );
+}
+
+/// The height of the showcase as a label of `handler` shows it at 480 wide, on a screen of `screen_height`, after
+/// one frame.
+fn shown_height(ctx: &Context, id: &str, handler: &dyn LinkHandler, screen_height: f32) -> f32 {
+  let mut height = 0.0;
+  frame(ctx, vec2(480.0, screen_height), |ui| {
+    let top = ui.min_rect().top();
+    MarkdownLabel::new(Id::NULL.with(id), SHOWCASE).link_handler(handler).show(ui);
+    height = ui.min_rect().bottom() - top;
+  });
+  height
+}
+
+/// The height of the showcase at 480 wide that `calculate_size` measures, with `handler`.
+fn measured_height(ctx: &Context, id: &str, handler: &dyn LinkHandler) -> f32 {
+  let mut height = 0.0;
+  frame(ctx, vec2(480.0, 800.0), |ui| {
+    height = MarkdownLabel::new(Id::NULL.with(id), SHOWCASE).link_handler(handler).calculate_size(ui).y;
+  });
+  height
+}
+
+/// A known bug: a label that culls the text below the screen measures that text with a size that leaves out the
+/// taller row of an inline widget, such as a status badge of section 21. So `show` allocates less height than a
+/// label that culls nothing, 9938 points instead of 9950 for the whole showcase, and once the label has culled,
+/// `calculate_size` measures the same wrong height. Without the inline widgets, the heights agree.
+///
+/// The handler shows each image as text, so that the culled label, which does not load the images below the
+/// screen, has the images of the label that culls nothing.
+///
+/// The test pins the bug. Once it fails, remove [`NoInlineWidgets`] from `every_prefix_of_the_showcase_streams`,
+/// and turn this test into a check that the heights agree.
+#[test]
+fn known_bug_a_culled_label_leaves_out_the_height_of_an_inline_widget() {
+  let ctx = context();
+  let handler = handler::Handler::new(ImageLoad::Text, ImageLoad::Text);
+  let measured = measured_height(&ctx, "label", &handler);
+  let unculled = shown_height(&ctx, "unculled", &handler, 100_000.0);
+  let culled = shown_height(&ctx, "label", &handler, 800.0);
+  let measured_after = measured_height(&ctx, "label", &handler);
+  assert!((measured - unculled).abs() <= 0.5, "calculate_size measures {measured}, and show {unculled}");
+  assert!(culled < unculled - 0.5, "the bug is fixed: a culled label is {culled} high, and {unculled} unculled");
+  assert!(
+    measured_after < measured - 0.5,
+    "the bug is fixed: after a culled frame, calculate_size measures {measured_after} instead of {measured}"
+  );
+
+  let handler = NoInlineWidgets(handler);
+  let unculled = shown_height(&ctx, "no widgets, unculled", &handler, 100_000.0);
+  let culled = shown_height(&ctx, "no widgets", &handler, 800.0);
+  let measured_after = measured_height(&ctx, "no widgets", &handler);
+  assert!((culled - unculled).abs() <= 0.5, "without inline widgets, a culled label is {culled} high, and {unculled}");
+  assert!((measured_after - unculled).abs() <= 0.5, "without inline widgets, calculate_size measures {measured_after}");
 }
 
 /// A name for a snapshot file: the title in lowercase, with `_` between its words.
