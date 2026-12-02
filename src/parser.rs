@@ -1328,6 +1328,11 @@ fn parse_into<'s>(s: &'s str, tokens: &mut Vec<Token<'s>>) {
         // CommonMark makes a link in the description of an image part of the alt text.
         Tag::Link { dest_url, title, .. } => {
           if image_depth == 0 {
+            if matches!(tokens.last(), Some(Token::Link { .. })) {
+              // An empty text between two links next to each other keeps them apart, since the tokens of one link
+              // are the link tokens next to each other. It adds nothing to the layout.
+              tokens.push(Token::Text { text: CowStr::Borrowed(""), style: current_style.clone() });
+            }
             link = Some(OpenLink::new(dest_url, title, current_style.clone()));
           }
         }
@@ -2689,6 +2694,23 @@ mod tests {
       ]
     );
     assert_eq!(link_runs("[plain](u)"), [run("plain", PLAIN)]);
+  }
+
+  /// Two links next to each other have an empty text between them, so that the tokens of one link are the link
+  /// tokens next to each other.
+  #[test]
+  fn two_links_next_to_each_other_have_an_empty_text_between_them() {
+    let md = parse("[a](u)[b](u) [c](u)");
+    let kinds: Vec<String> = md
+      .tokens
+      .iter()
+      .map(|token| match token {
+        Token::Link { text, .. } => format!("link {text}"),
+        Token::Text { text, .. } => format!("text {:?}", text.as_ref()),
+        token => format!("{token:?}"),
+      })
+      .collect();
+    assert_eq!(kinds, ["link a", "text \"\"", "link b", "text \" \"", "link c"]);
   }
 
   #[test]

@@ -25,7 +25,8 @@ pub enum Token<'s> {
   },
   /// A run of the text of a link, with the URL and the optional title of the link. A link gives a token for each
   /// run of its text with one style, so `[**bold** text](url)` gives `bold` and ` text`. A break or an image in
-  /// the link splits it too.
+  /// the link splits it too. Outside a table, two links next to each other have an empty [`Token::Text`] between
+  /// them, so that the tokens of one link are the link tokens next to each other with the same URL and title.
   Link {
     /// The text of the run.
     text: CowStr<'s>,

@@ -210,9 +210,10 @@ fn append_plain_link(
   push_section(job, text, 0.0, format);
   LinkAppend { is_block_widget: false, inline_widget_span: None, sections_added: 1 }
 }
+
 /// The link tokens of the link that `tokens[index]` is a run of: the link tokens next to it with its href and its
 /// title. The parser gives a link with formatted text as a token for each run, as `[a **b**](url)` gives `a ` and
-/// `b`.
+/// `b`, and puts an empty text between two links next to each other, so that the runs of one link are its tokens.
 pub(crate) fn link_runs(tokens: &[Token<'_>], index: usize) -> std::ops::RangeInclusive<usize> {
   let same_link = |token: &Token<'_>| match (token, &tokens[index]) {
     (Token::Link { href, title, .. }, Token::Link { href: target_href, title: target_title, .. }) => {

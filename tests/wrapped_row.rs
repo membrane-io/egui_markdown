@@ -285,6 +285,45 @@ fn a_hover_and_a_click_on_each_run_of_a_formatted_link_reach_the_whole_link() {
   }
 }
 
+/// A handler that records the text of each click and lets the label open the link.
+#[derive(Default)]
+struct ClickRecorder(RefCell<Vec<String>>);
+
+impl LinkHandler for ClickRecorder {
+  fn click(&self, text: &str, _href: &str, _ui: &mut Ui) -> bool {
+    self.0.borrow_mut().push(text.to_owned());
+    false
+  }
+}
+
+/// Two links next to each other with the same href are two links: a hover on one underlines only that one, and a
+/// click on it gives its own text.
+#[test]
+fn two_links_next_to_each_other_with_the_same_href_stay_apart() {
+  let text = "Two links: [first](https://example.com)[second](https://example.com) and text.";
+  let first = glyph_rows(&Fixture::new(text).frame(Vec::new()).shapes, "first")[0].x;
+  let hover = hover_and_click(
+    text,
+    pos2(first.center(), glyph_rows(&Fixture::new(text).frame(Vec::new()).shapes, "first")[0].center().y),
+  );
+  let [[a, b]] = hover.underlines[..] else { panic!("one underline, got {:?}", hover.underlines) };
+  assert!(
+    (a.x - first.min).abs() < 0.5 && (b.x - first.max).abs() < 0.5,
+    "the underline {a:?}..{b:?}, the link at {first:?}"
+  );
+
+  let recorder = ClickRecorder::default();
+  let mut fixture = Fixture::new(text);
+  fixture.handler = Some(&recorder);
+  let pos = glyph_rows(&fixture.frame(Vec::new()).shapes, "second")[0].center();
+  fixture.frame(vec![Event::PointerMoved(pos)]);
+  let button =
+    |pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+  fixture.frame(vec![button(true)]);
+  fixture.frame(vec![button(false)]);
+  assert_eq!(recorder.0.borrow().as_slice(), ["second"], "the text of the click");
+}
+
 /// A click just before the link on each of its rows, on plain text or in the indent of a wrapped row, and just
 /// after the link on its last row, on plain text, does not open the link.
 #[test]
