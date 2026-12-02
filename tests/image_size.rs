@@ -205,3 +205,73 @@ fn an_svg_without_a_size_shows_at_its_natural_size() {
     }
   }
 }
+
+/// The size in pixels of each texture of the image at `url`.
+#[cfg(feature = "svg")]
+fn texture_sizes(ctx: &Context, url: &str) -> Vec<Vec2> {
+  let textures = ctx.tex_manager();
+  let textures = textures.read();
+  let sizes = textures.allocated().filter(|(_, meta)| meta.name == url);
+  sizes.map(|(_, meta)| vec2(meta.resolution[0] as f32, meta.resolution[1] as f32)).collect()
+}
+
+/// Show each way to write the SVG `svg` without a size, at `pixels_per_point`, and check that it shows at `shown`.
+/// Return the sizes in pixels of the textures of the SVG.
+#[cfg(feature = "svg")]
+fn svg_textures(svg: &str, pixels_per_point: f32, place: Place, shown: Vec2) -> Vec<Vec2> {
+  const SVG: &str = "bytes://large.svg";
+  let ctx = image_context(pixels_per_point);
+  ctx.include_bytes(SVG, svg.as_bytes().to_vec());
+  for text in unsized_images(SVG) {
+    assert_eq!(shown_size(&ctx, &text, place), shown, "{text:?} at {pixels_per_point}");
+  }
+  let textures = texture_sizes(&ctx, SVG);
+  assert!(!textures.is_empty(), "{svg:?} at {pixels_per_point}: no texture");
+  textures
+}
+
+/// An SVG larger than the available width rasterizes at most at the size that it shows at, in pixels, also when the
+/// SVG is larger than a texture can be.
+#[cfg(feature = "svg")]
+#[test]
+fn a_large_svg_without_a_size_rasterizes_at_most_at_the_size_that_it_shows_at() {
+  let svgs = [
+    (r#"<svg xmlns="http://www.w3.org/2000/svg" width="5000" height="3000"/>"#, 2.0, vec2(600.0, 360.0)),
+    (r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20000 1000"/>"#, 1.0, vec2(600.0, 30.0)),
+  ];
+  for (svg, pixels_per_point, shown) in svgs {
+    for texture in svg_textures(svg, pixels_per_point, Place::Screen, shown) {
+      let max = shown * pixels_per_point;
+      assert!(texture.x <= max.x && texture.y <= max.y, "{svg:?} at {pixels_per_point}: {texture:?}, shown at {max:?}");
+    }
+  }
+}
+
+/// An SVG wider than the available width rasterizes at the size that it shows at, in pixels, so that egui does not
+/// shrink a larger texture.
+#[cfg(feature = "svg")]
+#[test]
+fn a_wide_svg_without_a_size_rasterizes_at_the_size_that_it_shows_at() {
+  let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="800" height="400"/>"#;
+  for pixels_per_point in [1.0, 2.0] {
+    for texture in svg_textures(svg, pixels_per_point, Place::Screen, vec2(600.0, 300.0)) {
+      assert_eq!(texture, vec2(600.0, 300.0) * pixels_per_point, "at {pixels_per_point}");
+    }
+  }
+}
+
+/// An SVG that shows taller than a texture can be rasterizes at a smaller size with the same aspect ratio, and still
+/// shows at its natural size.
+#[cfg(feature = "svg")]
+#[test]
+fn a_tall_svg_without_a_size_rasterizes_within_the_largest_texture() {
+  let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="600" height="20000"/>"#;
+  let max_side = Context::default().input(|i| i.max_texture_side) as f32;
+  for place in [Place::Screen, Place::ScrollArea(50.0)] {
+    for texture in svg_textures(svg, 2.0, place, vec2(600.0, 20000.0)) {
+      assert!(texture.max_elem() <= max_side, "in {place:?}: {texture:?}, larger than {max_side}");
+      let aspect_ratio = texture.x / texture.y;
+      assert!((aspect_ratio - 0.03).abs() < 0.001, "in {place:?}: {texture:?}");
+    }
+  }
+}

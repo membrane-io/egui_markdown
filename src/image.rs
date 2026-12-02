@@ -1,3 +1,4 @@
+use egui::load::{SizedTexture, TexturePoll};
 use egui::{Ui, Vec2};
 
 use crate::link::{ImageLoad, LinkHandler};
@@ -8,8 +9,8 @@ const LOADING_SIDE: f32 = 24.0;
 
 /// What the label does with the image at `url`: the answer of [`LinkHandler::load_image`] with the `images`
 /// feature, else [`ImageLoad::Link`]. The label creates an [`egui::Image`] only for [`ImageLoad::Load`], so that
-/// no loader sees the URL of another image. Each caller asks before [`image_size`], [`sized_image`] or
-/// [`unsized_image`].
+/// no loader sees the URL of another image. Each caller asks before [`image_size`], [`failed_to_load`],
+/// [`sized_image`] or [`failed_image`].
 pub(crate) fn image_load(handler: Option<&dyn LinkHandler>, url: &str) -> ImageLoad {
   if !cfg!(feature = "images") {
     return ImageLoad::Link;
@@ -31,11 +32,7 @@ pub(crate) fn shows_as_text(handler: Option<&dyn LinkHandler>, url: &str, link: 
 /// [`LOADING_SIDE`], or the side that the tag gives. A wider image shrinks to `max_width` and keeps its
 /// aspect ratio.
 pub(crate) fn image_size(ui: &Ui, url: &str, width: Option<u16>, height: Option<u16>, max_width: f32) -> Vec2 {
-  let source = egui::Image::new(url)
-    .load_for_size(ui.ctx(), Vec2::splat(max_width))
-    .ok()
-    .and_then(|poll| poll.size())
-    .filter(|size| size.x > 0.0 && size.y > 0.0);
+  let source = source_size(ui, url, max_width).ok().flatten();
   let size = match (width.map(f32::from), height.map(f32::from), source) {
     (Some(width), Some(height), _) => Vec2::new(width, height),
     (Some(width), None, Some(source)) => Vec2::new(width, width * source.y / source.x),
@@ -49,6 +46,26 @@ pub(crate) fn image_size(ui: &Ui, url: &str, width: Option<u16>, height: Option<
   } else {
     size
   }
+}
+
+/// Whether the image at `url` failed to load. An image that loads, or that has loaded, did not fail.
+pub(crate) fn failed_to_load(ui: &Ui, url: &str, max_width: f32) -> bool {
+  source_size(ui, url, max_width).is_err()
+}
+
+/// The size of the texture of the image at `url`, in points, or `None` while the image loads.
+///
+/// The loader of an SVG rasterizes it to fit a square that is `max_width` wide, as an image with the default fit
+/// of [`egui::Image`] asks, but no larger than a texture can be. The texture tells the size that the SVG gives.
+fn source_size(ui: &Ui, url: &str, max_width: f32) -> Result<Option<Vec2>, egui::load::LoadError> {
+  let side = max_width.min(max_texture_side(ui));
+  let poll = egui::Image::new(url).load_for_size(ui.ctx(), Vec2::splat(side))?;
+  Ok(poll.size().filter(|size| size.x > 0.0 && size.y > 0.0))
+}
+
+/// The largest side of a texture, in points. It depends on the backend.
+fn max_texture_side(ui: &Ui) -> f32 {
+  ui.ctx().input(|i| i.max_texture_side) as f32 / ui.pixels_per_point()
 }
 
 /// Add `image` to `ui`. Return its response, and whether a click on it opened a link.
@@ -122,18 +139,35 @@ pub(crate) fn image_link_text<'a>(alt: &'a str, url: &'a str, link: Option<&'a I
 
 /// The image at `url` at exactly `size`, with a spinner while it loads. `size` comes from
 /// [`image_size`], so it already has the aspect ratio that the image must show at.
-pub(crate) fn sized_image<'a>(url: &'a str, alt: &str, size: Vec2) -> egui::Image<'a> {
-  with_alt_text(egui::Image::new(url).fit_to_exact_size(size).maintain_aspect_ratio(false), alt)
+///
+/// egui asks the loader of an SVG for the size that the image shows at, in pixels, so that the SVG is sharp. When
+/// that is larger than a texture can be, the loader rasterizes the SVG smaller, with the same aspect ratio, and
+/// egui stretches the texture to `size`. Until that texture is ready, the image takes its size.
+pub(crate) fn sized_image<'a>(ui: &Ui, url: &'a str, alt: &str, size: Vec2) -> egui::Image<'a> {
+  let image = egui::Image::new(url).fit_to_exact_size(size).maintain_aspect_ratio(false);
+  let max_side = max_texture_side(ui);
+  if size.max_elem() <= max_side {
+    return with_alt_text(image, alt);
+  }
+  // `max_size` bounds the size that egui asks the loader for, but also the size that the image shows at. A
+  // texture that is ready shows at `size`.
+  let image = image.max_size(size * (max_side / size.max_elem()));
+  match image.load_for_size(ui.ctx(), size) {
+    Ok(TexturePoll::Ready { texture }) => {
+      with_alt_text(egui::Image::from_texture(SizedTexture::new(texture.id, size)), alt)
+    }
+    _ => with_alt_text(image, alt),
+  }
 }
 
-/// The image at `url` at the size of its texture, as a browser shows an `<img>` without a size, with a spinner
-/// while it loads. A wider image shrinks to `max_width` and keeps its aspect ratio. This is the size that
-/// [`image_size`] gives with no `width` or `height`, and the [`LOADING_SIDE`] square while the image loads.
+/// The image at `url` that failed to load, which shows its alt text after a warning sign, at the size of the text,
+/// at most `max_width` wide, as with the default fit of [`egui::Image`].
 ///
-/// The default fit of [`egui::Image`] would stretch the image to the available size, which also bounds the
-/// height. An image that fails to load takes the size of its alt text, as with the default fit.
-pub(crate) fn unsized_image<'a>(url: &'a str, alt: &str, max_width: f32) -> egui::Image<'a> {
-  with_alt_text(egui::Image::new(url).fit_to_original_size(1.0).max_width(max_width), alt)
+/// [`sized_image`] would show the warning sign alone in a [`LOADING_SIDE`] square. The loader of an SVG is asked
+/// for no more than a `max_width` square, no larger than a texture can be, in case it loads at another size.
+pub(crate) fn failed_image<'a>(ui: &Ui, url: &'a str, alt: &str, max_width: f32) -> egui::Image<'a> {
+  let side = max_width.min(max_texture_side(ui));
+  with_alt_text(egui::Image::new(url).max_size(Vec2::splat(side)), alt)
 }
 
 /// A screen reader reads the alt text, and an image that fails to load shows it in place of the image.

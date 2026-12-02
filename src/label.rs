@@ -1010,11 +1010,14 @@ impl<'a> MarkdownLabel<'a> {
           let before_y = ui.available_rect_before_wrap().min.y;
           let load = crate::image::image_load(self.link_handler, url);
           if load == ImageLoad::Load {
-            let image = if width.is_some() || height.is_some() {
-              let size = crate::image::image_size(ui, url, *width, *height, ui.available_width());
-              crate::image::sized_image(url, alt, size)
+            // An image without a size shows at the size of its texture, as in a browser, and a smaller square while it
+            // loads. An image that fails to load shows its alt text.
+            let max_width = ui.available_width();
+            let image = if width.is_some() || height.is_some() || !crate::image::failed_to_load(ui, url, max_width) {
+              let size = crate::image::image_size(ui, url, *width, *height, max_width);
+              crate::image::sized_image(ui, url, alt, size)
             } else {
-              crate::image::unsized_image(url, alt, ui.available_width())
+              crate::image::failed_image(ui, url, alt, max_width)
             };
             let (response, clicked) = crate::image::add_image(
               ui,
