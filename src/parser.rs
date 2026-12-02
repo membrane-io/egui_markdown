@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 use std::ops::Range;
 
-use pulldown_cmark::{CowStr, Event, Options, Parser, Tag, TagEnd, TextMergeStream};
+use pulldown_cmark::{CowStr, Event, Options, Parser, Tag, TagEnd, TextMergeWithOffset};
 
 use crate::types::{Alignment, ImageLink, Markdown, TableData, Token, TokenStyle};
 
@@ -11,6 +11,19 @@ use crate::types::{Alignment, ImageLink, Markdown, TableData, Token, TokenStyle}
 struct ListInfo {
   is_ordered: bool,
   number: u64,
+  /// The delimiter after the number of an ordered item, `.` or `)`.
+  delimiter: char,
+}
+
+/// The delimiter of the ordered list marker at the start of `source`, after its indent and the quote markers before
+/// it: `)` for `1)`, and else `.`.
+fn ordered_delimiter(source: &str) -> char {
+  let marker = source.trim_start_matches([' ', '\t', '>']).trim_start_matches(|c: char| c.is_ascii_digit());
+  if marker.starts_with(')') {
+    ')'
+  } else {
+    '.'
+  }
 }
 
 fn trim_end_newlines<'s>(s: CowStr<'s>) -> CowStr<'s> {
@@ -34,8 +47,9 @@ fn append_text<'s>(slot: &mut Option<CowStr<'s>>, text: CowStr<'s>) {
 struct OpenLink<'s> {
   href: CowStr<'s>,
   title: Option<CowStr<'s>>,
-  /// The style around the link. Each [`Token::Link`] of the link gets it, also the text after an image in a
-  /// style that starts in the link.
+  /// The style of the text of the link at the position of the parser: the style around the link, and the
+  /// emphasis, strong emphasis and strikethrough that are open in the link. Each [`Token::Link`] of the link gets
+  /// the style of its text.
   style: TokenStyle,
   /// The text of the link after its start, or after the last image or break in it.
   text: Option<CowStr<'s>>,
@@ -55,6 +69,21 @@ impl<'s> OpenLink<'s> {
       tokens.push(Token::Link { text, href: self.href.clone(), title: self.title.clone(), style: self.style.clone() });
       self.pushed = true;
     }
+  }
+
+  /// Change the style of the text of the link to `style`, at the start or the end of an emphasis in the link. The
+  /// text before gives a [`Token::Link`] in the style before.
+  fn restyle(&mut self, style: &TokenStyle, tokens: &mut Vec<Token<'s>>) {
+    self.push_text(tokens);
+    self.style = style.clone();
+  }
+
+  /// Push inline code in the link as a [`Token::Link`] in the style of code, after the text of the link before it.
+  fn push_code(&mut self, code: CowStr<'s>, tokens: &mut Vec<Token<'s>>) {
+    self.push_text(tokens);
+    let style = TokenStyle { inline_code: true, ..self.style.clone() };
+    tokens.push(Token::Link { text: code, href: self.href.clone(), title: self.title.clone(), style });
+    self.pushed = true;
   }
 
   /// The link of an image in the link. The caller pushes the text of the link before the image first.
@@ -80,6 +109,19 @@ impl<'s> OpenLink<'s> {
     } else {
       self.push_text(tokens);
     }
+  }
+}
+
+/// An emphasis that starts or ends in the open `link` changes the style of the text of the link after it to
+/// `style`, as on GitHub. In the alt text of an image, at an `image_depth` above 0, the style does not show.
+fn restyle_link<'s>(
+  link: &mut Option<OpenLink<'s>>,
+  image_depth: usize,
+  style: &TokenStyle,
+  tokens: &mut Vec<Token<'s>>,
+) {
+  if let Some(link) = link.as_mut().filter(|_| image_depth == 0) {
+    link.restyle(style, tokens);
   }
 }
 
@@ -847,6 +889,69 @@ fn count_table_columns(row: &str) -> usize {
   row.replace("\\|", "").matches('|').count().saturating_sub(1)
 }
 
+/// End the row of the last token, and add a blank row after it, as between two blocks. At the start of the
+/// tokens, add nothing.
+fn ensure_double_newline(tokens: &mut Vec<Token<'_>>) {
+  if tokens.is_empty() {
+    return;
+  }
+  if !matches!(tokens.last(), Some(Token::Newline)) {
+    tokens.push(Token::Newline);
+    tokens.push(Token::Newline);
+  } else if tokens.len() > 1 && !matches!(tokens.get(tokens.len() - 2), Some(Token::Newline)) {
+    tokens.push(Token::Newline);
+  }
+}
+
+/// End the row of the last token.
+fn ensure_newline(tokens: &mut Vec<Token<'_>>) {
+  if tokens.is_empty() || !matches!(tokens.last(), Some(Token::Newline)) {
+    tokens.push(Token::Newline);
+  }
+}
+
+/// Put a blank row before the row of the list markers and the task list box at the end of `tokens`, when a single
+/// newline ends the row before them. The tokens of an item start with its marker, so the blank row comes before
+/// the item.
+fn blank_row_before_markers(tokens: &mut Vec<Token<'_>>) {
+  let row_start = tokens
+    .iter()
+    .rposition(|token| !matches!(token, Token::ListMarker { .. } | Token::TaskListMarker { .. }))
+    .map_or(0, |at| at + 1);
+  let single_newline =
+    row_start >= 1 && tokens[row_start - 1].is_newline() && (row_start < 2 || !tokens[row_start - 2].is_newline());
+  if single_newline {
+    tokens.insert(row_start, Token::Newline);
+  }
+}
+
+/// Start a paragraph, or an HTML block when `paragraph` is false, in `item_depth` list items and `list_depth`
+/// lists.
+fn start_text_block(tokens: &mut Vec<Token<'_>>, paragraph: bool, item_depth: usize, list_depth: usize) {
+  let in_list_item = item_depth > 0;
+  let after_header_in_list = in_list_item
+    && tokens.last().is_some_and(|token| matches!(token, Token::Text { style, .. } if style.heading.is_some()));
+
+  let last = tokens.last();
+  if paragraph && in_list_item && matches!(last, Some(Token::ListMarker { .. } | Token::TaskListMarker { .. })) {
+    // The text of an item starts on the row of its marker. Only the items of a loose list start with a
+    // paragraph, and these have the space between two paragraphs above them, as on GitHub. An HTML block that
+    // starts an item does not make the list loose.
+    blank_row_before_markers(tokens);
+  } else if matches!(last, Some(Token::ListMarker { .. } | Token::TaskListMarker { .. } | Token::FootnoteDef { .. })) {
+    // The text of a footnote starts on the row of its label.
+  } else if after_header_in_list {
+    ensure_newline(tokens);
+  } else if in_list_item {
+    // A later block of a loose item starts its own row, at the x of the item text. A marker with no text
+    // sets that x.
+    ensure_double_newline(tokens);
+    tokens.push(Token::ListMarker { marker: CowStr::Borrowed(""), indent_level: list_depth });
+  } else {
+    ensure_double_newline(tokens);
+  }
+}
+
 /// Parse markdown into a list of [`Token`]s.
 ///
 /// The parser reads CommonMark with the GitHub tables, strikethrough, footnotes and task lists, and the HTML
@@ -866,7 +971,7 @@ fn parse_into<'s>(s: &'s str, tokens: &mut Vec<Token<'s>>) {
   options.insert(Options::ENABLE_FOOTNOTES);
   options.insert(Options::ENABLE_TASKLISTS);
 
-  let parser = TextMergeStream::new(Parser::new_ext(s, options));
+  let parser = TextMergeWithOffset::new(Parser::new_ext(s, options).into_offset_iter());
 
   let mut current_style = TokenStyle::default();
   let mut link: Option<OpenLink> = None;
@@ -886,6 +991,11 @@ fn parse_into<'s>(s: &'s str, tokens: &mut Vec<Token<'s>>) {
   let mut list_stack: Vec<ListInfo> = Vec::new();
   // Items nest, so this counts the open items rather than holding a flag that an inner item would clear.
   let mut item_depth = 0usize;
+  // A quote lays out its blocks from its own left edge, so in a quote the items and the lists count from the
+  // quote: `item_depth` counts the items in the innermost quote, and `list_base` is the number of lists around
+  // that quote. Each open quote keeps the two counts of the text around it.
+  let mut list_base = 0usize;
+  let mut quote_stack: Vec<(usize, usize)> = Vec::new();
 
   let mut in_table = false;
   let mut table_alignments: Vec<Alignment> = Vec::new();
@@ -895,30 +1005,10 @@ fn parse_into<'s>(s: &'s str, tokens: &mut Vec<Token<'s>>) {
   let mut current_cell: Vec<Token<'s>> = Vec::new();
   let mut in_table_head = false;
 
-  let mut in_footnote_def = false;
-
-  let ensure_double_newline = |tokens: &mut Vec<Token>| {
-    if tokens.is_empty() {
-      return;
-    }
-    if !matches!(tokens.last(), Some(Token::Newline)) {
-      tokens.push(Token::Newline);
-      tokens.push(Token::Newline);
-    } else if tokens.len() > 1 && !matches!(tokens.get(tokens.len() - 2), Some(Token::Newline)) {
-      tokens.push(Token::Newline);
-    }
-  };
-
-  let ensure_newline = |tokens: &mut Vec<Token>| {
-    if tokens.is_empty() || !matches!(tokens.last(), Some(Token::Newline)) {
-      tokens.push(Token::Newline);
-    }
-  };
-
   let is_last_token_list_marker =
     |tokens: &[Token]| -> bool { matches!(tokens.last(), Some(Token::ListMarker { .. })) };
 
-  for event in parser {
+  for (event, range) in parser {
     // In a table, the tokens go into the current cell.
     if in_table {
       match &event {
@@ -1111,7 +1201,7 @@ fn parse_into<'s>(s: &'s str, tokens: &mut Vec<Token<'s>>) {
         if image_depth > 0 {
           append_text(&mut image_alt, text);
         } else if let Some(link) = &mut link {
-          append_text(&mut link.text, text);
+          link.push_code(text, tokens);
         } else {
           // Inline code keeps the style around it, so code inside a heading has the size of the heading.
           let code_style = TokenStyle { inline_code: true, ..current_style.clone() };
@@ -1144,7 +1234,7 @@ fn parse_into<'s>(s: &'s str, tokens: &mut Vec<Token<'s>>) {
       }
 
       Event::TaskListMarker(checked) => {
-        let indent_level = list_stack.len();
+        let indent_level = list_stack.len() - list_base;
         tokens.push(Token::TaskListMarker { checked, indent_level });
       }
 
@@ -1153,31 +1243,22 @@ fn parse_into<'s>(s: &'s str, tokens: &mut Vec<Token<'s>>) {
       }
 
       Event::Start(tag) => match tag {
-        Tag::Paragraph => {
-          let in_list_item = item_depth > 0;
-          let after_header_in_list = in_list_item
-            && tokens.last().is_some_and(|token| matches!(token, Token::Text { style, .. } if style.heading.is_some()));
-
-          let last = tokens.last();
-          if matches!(last, Some(Token::ListMarker { .. })) || matches!(last, Some(Token::TaskListMarker { .. })) {
-            // The text of an item starts on the row of its marker.
-          } else if after_header_in_list {
-            ensure_newline(tokens);
-          } else if in_list_item {
-            // A later paragraph of a loose item starts its own row, at the x of the item text. A marker
-            // with no text sets that x.
-            ensure_double_newline(tokens);
-            tokens.push(Token::ListMarker { marker: CowStr::Borrowed(""), indent_level: list_stack.len() });
-          } else if !in_footnote_def {
-            ensure_double_newline(tokens);
-          }
-        }
+        Tag::Paragraph => start_text_block(tokens, true, item_depth, list_stack.len() - list_base),
+        // An HTML block shows as written, as a block of its own, like a paragraph.
+        Tag::HtmlBlock => start_text_block(tokens, false, item_depth, list_stack.len() - list_base),
         Tag::CodeBlock(code_block_kind) => {
-          ensure_double_newline(tokens);
-          if item_depth > 0 {
-            // A code block in an item starts a row of its own, at the x of the item text, as a later
-            // paragraph of the item does. A marker with no text sets that x.
-            tokens.push(Token::ListMarker { marker: CowStr::Borrowed(""), indent_level: list_stack.len() });
+          if item_depth > 0 && is_last_token_list_marker(tokens) {
+            // A code block on the line of a marker starts on the row of the marker, at the x of the item text.
+            // A blank row above the row holds the space above the block.
+            blank_row_before_markers(tokens);
+          } else {
+            ensure_double_newline(tokens);
+            if item_depth > 0 {
+              // A code block in an item starts a row of its own, at the x of the item text, as a later
+              // paragraph of the item does. A marker with no text sets that x.
+              tokens
+                .push(Token::ListMarker { marker: CowStr::Borrowed(""), indent_level: list_stack.len() - list_base });
+            }
           }
 
           current_code_language = match code_block_kind {
@@ -1196,10 +1277,12 @@ fn parse_into<'s>(s: &'s str, tokens: &mut Vec<Token<'s>>) {
         Tag::List(start) => {
           let is_ordered = start.is_some();
           let number = start.unwrap_or(1);
-          list_stack.push(ListInfo { is_ordered, number });
+          // pulldown-cmark does not give the delimiter, so it comes from the marker of the first item.
+          let delimiter = ordered_delimiter(&s[range.start..]);
+          list_stack.push(ListInfo { is_ordered, number, delimiter });
 
           if !is_last_token_list_marker(tokens) {
-            if list_stack.len() == 1 || matches!(tokens.last(), Some(Token::CodeBlock { .. })) {
+            if list_stack.len() - list_base == 1 || matches!(tokens.last(), Some(Token::CodeBlock { .. })) {
               ensure_double_newline(tokens);
             } else {
               ensure_newline(tokens);
@@ -1214,10 +1297,10 @@ fn parse_into<'s>(s: &'s str, tokens: &mut Vec<Token<'s>>) {
             ensure_newline(tokens);
           }
           item_depth += 1;
-          let indent_level = list_stack.len();
+          let indent_level = list_stack.len() - list_base;
           let marker: CowStr = if let Some(list_info) = list_stack.last_mut() {
             if list_info.is_ordered {
-              let marker = format!("{}. ", list_info.number);
+              let marker = format!("{}{} ", list_info.number, list_info.delimiter);
               list_info.number += 1;
               CowStr::Boxed(marker.into())
             } else {
@@ -1237,16 +1320,24 @@ fn parse_into<'s>(s: &'s str, tokens: &mut Vec<Token<'s>>) {
         }
         Tag::Emphasis => {
           current_style.italic = true;
+          restyle_link(&mut link, image_depth, &current_style, tokens);
         }
         Tag::Strong => {
           current_style.bold = true;
+          restyle_link(&mut link, image_depth, &current_style, tokens);
         }
         Tag::Strikethrough => {
           current_style.strikethrough = true;
+          restyle_link(&mut link, image_depth, &current_style, tokens);
         }
         // CommonMark makes a link in the description of an image part of the alt text.
         Tag::Link { dest_url, title, .. } => {
           if image_depth == 0 {
+            if matches!(tokens.last(), Some(Token::Link { .. })) {
+              // An empty text between two links next to each other keeps them apart, since the tokens of one link
+              // are the link tokens next to each other. It adds nothing to the layout.
+              tokens.push(Token::Text { text: CowStr::Borrowed(""), style: current_style.clone() });
+            }
             link = Some(OpenLink::new(dest_url, title, current_style.clone()));
           }
         }
@@ -1258,6 +1349,14 @@ fn parse_into<'s>(s: &'s str, tokens: &mut Vec<Token<'s>>) {
           image_depth += 1;
         }
         Tag::BlockQuote(_) => {
+          if item_depth > 0 && !is_last_token_list_marker(tokens) {
+            // A quote in an item starts at the x of the item text, as a later paragraph of the item does. A marker
+            // with no text sets that x. The label renders the quote as a block, which starts a row of its own.
+            tokens.push(Token::ListMarker { marker: CowStr::Borrowed(""), indent_level: list_stack.len() - list_base });
+          }
+          quote_stack.push((item_depth, list_base));
+          item_depth = 0;
+          list_base = list_stack.len();
           tokens.push(Token::BlockquoteStart);
         }
         Tag::Table(alignments) => {
@@ -1275,7 +1374,6 @@ fn parse_into<'s>(s: &'s str, tokens: &mut Vec<Token<'s>>) {
           table_rows = Vec::new();
         }
         Tag::FootnoteDefinition(label) => {
-          in_footnote_def = true;
           ensure_double_newline(tokens);
           tokens.push(Token::FootnoteDef { label });
         }
@@ -1302,12 +1400,15 @@ fn parse_into<'s>(s: &'s str, tokens: &mut Vec<Token<'s>>) {
         }
         TagEnd::Emphasis => {
           current_style.italic = false;
+          restyle_link(&mut link, image_depth, &current_style, tokens);
         }
         TagEnd::Strong => {
           current_style.bold = false;
+          restyle_link(&mut link, image_depth, &current_style, tokens);
         }
         TagEnd::Strikethrough => {
           current_style.strikethrough = false;
+          restyle_link(&mut link, image_depth, &current_style, tokens);
         }
         TagEnd::Link => {
           if image_depth == 0 {
@@ -1323,15 +1424,14 @@ fn parse_into<'s>(s: &'s str, tokens: &mut Vec<Token<'s>>) {
           }
         }
         TagEnd::HtmlBlock => {
-          if let Some(html) = html_block.take() {
+          // The row of the last line ends with the block.
+          if let Some(html) = html_block.take().map(trim_end_newlines) {
             push_html(html, &current_style, tokens);
           }
         }
         TagEnd::BlockQuote(_) => {
           tokens.push(Token::BlockquoteEnd);
-        }
-        TagEnd::FootnoteDefinition => {
-          in_footnote_def = false;
+          (item_depth, list_base) = quote_stack.pop().unwrap_or_default();
         }
         _ => {}
       },
@@ -1761,6 +1861,22 @@ mod tests {
     if let Token::ListMarker { marker, .. } = markers[1] {
       assert_eq!(marker.as_ref(), "2. ");
     }
+  }
+
+  /// The markers with text of `md`.
+  fn markers(md: &str) -> Vec<String> {
+    let tokens = parse(md).tokens;
+    tokens.iter().filter(|t| t.is_list_marker() && !t.text().is_empty()).map(|t| t.text().to_owned()).collect()
+  }
+
+  /// An ordered list keeps the delimiter of its source, `.` or `)`, as on GitHub.
+  #[test]
+  fn an_ordered_list_keeps_its_delimiter() {
+    assert_eq!(markers("1) One\n2) Two\n"), ["1) ", "2) "]);
+    assert_eq!(markers("7) Seven\n\n8) Eight\n"), ["7) ", "8) "]);
+    assert_eq!(markers("> 1) In a quote\n"), ["1) "]);
+    assert_eq!(markers("- Outer\n  1) Inner\n  2) Inner\n- Outer\n"), ["• ", "1) ", "2) ", "• "]);
+    assert_eq!(markers("1. Dot\n\n1) Paren\n"), ["1. ", "1) "]);
   }
 
   #[test]
@@ -2532,13 +2648,74 @@ mod tests {
       [("[**bold** and more](u)", "bold and more"), ("[a `b` c](u)", "a b c"), ("[two\nlines](u)", "two lines")]
     {
       let md = parse(input);
-      let links: Vec<_> = md.tokens.iter().filter(|t| matches!(t, Token::Link { .. })).collect();
-      assert_eq!(links.len(), 1, "{input:?}: {:?}", md.tokens);
-      assert_eq!(links[0].text(), expected, "{input:?}");
+      let text: String = md.tokens.iter().filter(|t| matches!(t, Token::Link { .. })).map(|t| t.text()).collect();
+      assert_eq!(text, expected, "{input:?}: {:?}", md.tokens);
     }
     let md = parse("| a |\n|---|\n| [x *y* z](u) |");
     let Some(Token::Table(data)) = md.tokens.first() else { panic!("expected a table") };
     assert_eq!(data.rows[0][0][0].text(), "x y z");
+  }
+
+  /// The runs of the links of `md`: the text of each run, and its bold, italic, strikethrough and inline code.
+  fn link_runs(md: &str) -> Vec<(String, [bool; 4])> {
+    let tokens = parse(md).tokens;
+    tokens
+      .iter()
+      .filter_map(|token| match token {
+        Token::Link { text, style, .. } => {
+          Some((text.to_string(), [style.bold, style.italic, style.strikethrough, style.inline_code]))
+        }
+        _ => None,
+      })
+      .collect()
+  }
+
+  /// The formatting in the text of a link gives a run of the link for each style, as on GitHub. Each run keeps the
+  /// style around the link too.
+  #[test]
+  fn link_text_keeps_the_style_of_each_run() {
+    const PLAIN: [bool; 4] = [false; 4];
+    let run = |text: &str, style: [bool; 4]| (text.to_owned(), style);
+    assert_eq!(
+      link_runs("[**bold**, *italic*, ~~struck~~ and `code` in a link](u)"),
+      [
+        run("bold", [true, false, false, false]),
+        run(", ", PLAIN),
+        run("italic", [false, true, false, false]),
+        run(", ", PLAIN),
+        run("struck", [false, false, true, false]),
+        run(" and ", PLAIN),
+        run("code", [false, false, false, true]),
+        run(" in a link", PLAIN),
+      ]
+    );
+    assert_eq!(
+      link_runs("*[a **b** `c`](u)*"),
+      [
+        run("a ", [false, true, false, false]),
+        run("b", [true, true, false, false]),
+        run(" ", [false, true, false, false]),
+        run("c", [false, true, false, true])
+      ]
+    );
+    assert_eq!(link_runs("[plain](u)"), [run("plain", PLAIN)]);
+  }
+
+  /// Two links next to each other have an empty text between them, so that the tokens of one link are the link
+  /// tokens next to each other.
+  #[test]
+  fn two_links_next_to_each_other_have_an_empty_text_between_them() {
+    let md = parse("[a](u)[b](u) [c](u)");
+    let kinds: Vec<String> = md
+      .tokens
+      .iter()
+      .map(|token| match token {
+        Token::Link { text, .. } => format!("link {text}"),
+        Token::Text { text, .. } => format!("text {:?}", text.as_ref()),
+        token => format!("{token:?}"),
+      })
+      .collect();
+    assert_eq!(kinds, ["link a", "text \"\"", "link b", "text \" \"", "link c"]);
   }
 
   #[test]
@@ -2587,11 +2764,13 @@ mod tests {
     );
   }
 
-  /// Each link token around an image keeps the style around the link, as a link without an image does. A
-  /// style inside the link does not change the style of a part.
+  /// Each link token around an image keeps the style of its text, as a link without an image does: the style
+  /// around the link, and a style inside the link.
   #[test]
-  fn the_text_around_an_image_in_a_link_keeps_the_style_around_the_link() {
-    for (text, bold) in [("[**bold ![a](u) x**](t)", false), ("**[bold ![a](u) x](t)**", true)] {
+  fn the_text_around_an_image_in_a_link_keeps_its_style() {
+    for (text, bold) in
+      [("[**bold ![a](u) x**](t)", true), ("**[bold ![a](u) x](t)**", true), ("[bold ![a](u) x](t)", false)]
+    {
       let md = parse(text);
       let styles: Vec<_> = md
         .tokens
@@ -2769,10 +2948,10 @@ mod tests {
 
   #[test]
   fn a_rule_ends_its_row() {
-    // An HTML block adds no break of its own, so the newline after the rule keeps it off the row.
+    // An HTML block after a rule starts its own row, with a blank row above it, as a paragraph does.
     let md = parse("---\n<div>x</div>");
     assert!(
-      matches!(md.tokens.as_slice(), [Token::HorizontalRule, Token::Newline, Token::Text { .. }, ..]),
+      matches!(md.tokens.as_slice(), [Token::HorizontalRule, Token::Newline, Token::Newline, Token::Text { .. }]),
       "{:?}",
       md.tokens
     );

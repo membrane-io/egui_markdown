@@ -17,12 +17,15 @@ pub fn compute_code_block_rects(code_blocks: &[(usize, usize)], galley: &Arc<Gal
   for &(start, end) in code_blocks {
     debug_assert!(start <= end);
     let mut start_row = None;
+    // The index in its row of the character that starts the block.
+    let mut start_column = 0;
     let mut right = 0.0_f32;
     let mut offset = 0;
     for (row_index, row) in galley.rows.iter().enumerate() {
       let row_range = offset..=offset + row.char_count_including_newline().0;
       if row_range.contains(&start) {
         start_row = Some(row_index);
+        start_column = start - offset;
         right = 0.0;
       }
       if let Some(start_row) = start_row {
@@ -30,8 +33,9 @@ pub fn compute_code_block_rects(code_blocks: &[(usize, usize)], galley: &Arc<Gal
         if row_range.contains(&end) || row_index == galley.rows.len() - 1 {
           let first = &galley.rows[start_row];
           let mut bg_rect = Rect::from_min_max(first.rect().min, row.rect().max);
-          // The padding space that starts the block sits at its left edge, which is past 0 in a list item.
-          if let Some(glyph) = first.glyphs.first() {
+          // The padding space that starts the block sits at its left edge, which is past 0 in a list item, and
+          // after the marker of an item that starts with the block.
+          if let Some(glyph) = first.glyphs.get(start_column) {
             bg_rect.min.x = first.pos.x + glyph.pos.x;
           }
           bg_rect.max.x = right;

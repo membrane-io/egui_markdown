@@ -254,6 +254,77 @@ fn a_hover_and_a_click_on_each_row_of_a_wrapped_link_reach_the_link() {
   }
 }
 
+/// A link with formatted runs, bold text and inline code, is one link: a hover on any run underlines the link with
+/// one line on each of its rows, from its first glyph to its last on the row, and a click on any run opens the link.
+#[test]
+fn a_hover_and_a_click_on_each_run_of_a_formatted_link_reach_the_whole_link() {
+  let text = "A link that wraps: [this **link text** is long enough to wrap onto the next `row` of the \
+              label](https://example.com) and then plain text.";
+  let rows = glyph_rows(&Fixture::new(text).frame(Vec::new()).shapes, LINK_TEXT);
+  assert!(rows.len() >= 2, "the link wraps: {rows:?}");
+  for run in ["this", "link text", "row"] {
+    let center = glyph_rows(&Fixture::new(text).frame(Vec::new()).shapes, run)[0].center();
+    let result = hover_and_click(text, center);
+    assert!(result.link_clicked, "a click on {run:?} opens the link");
+    assert_eq!(result.urls, ["https://example.com"], "a click on {run:?}");
+    for row in &rows {
+      let on_row: Vec<_> = result
+        .underlines
+        .iter()
+        .filter(|[a, _]| row.baseline - 1.0 < a.y && a.y <= row.baseline + row.descent + 2.0)
+        .collect();
+      assert_eq!(on_row.len(), 1, "a hover on {run:?} draws one underline on the row {:?}: {on_row:?}", row.text);
+      let left = on_row.iter().map(|[a, _]| a.x).fold(f32::INFINITY, f32::min);
+      let right = on_row.iter().map(|[_, b]| b.x).fold(f32::NEG_INFINITY, f32::max);
+      assert!(
+        (left - row.x.min).abs() < 0.5 && (right - row.x.max).abs() < 0.5,
+        "a hover on {run:?} underlines {left}..{right} of the row {:?} at {:?}",
+        row.text,
+        row.x
+      );
+    }
+  }
+}
+
+/// A handler that records the text of each click and lets the label open the link.
+#[derive(Default)]
+struct ClickRecorder(RefCell<Vec<String>>);
+
+impl LinkHandler for ClickRecorder {
+  fn click(&self, text: &str, _href: &str, _ui: &mut Ui) -> bool {
+    self.0.borrow_mut().push(text.to_owned());
+    false
+  }
+}
+
+/// Two links next to each other with the same href are two links: a hover on one underlines only that one, and a
+/// click on it gives its own text.
+#[test]
+fn two_links_next_to_each_other_with_the_same_href_stay_apart() {
+  let text = "Two links: [first](https://example.com)[second](https://example.com) and text.";
+  let first = glyph_rows(&Fixture::new(text).frame(Vec::new()).shapes, "first")[0].x;
+  let hover = hover_and_click(
+    text,
+    pos2(first.center(), glyph_rows(&Fixture::new(text).frame(Vec::new()).shapes, "first")[0].center().y),
+  );
+  let [[a, b]] = hover.underlines[..] else { panic!("one underline, got {:?}", hover.underlines) };
+  assert!(
+    (a.x - first.min).abs() < 0.5 && (b.x - first.max).abs() < 0.5,
+    "the underline {a:?}..{b:?}, the link at {first:?}"
+  );
+
+  let recorder = ClickRecorder::default();
+  let mut fixture = Fixture::new(text);
+  fixture.handler = Some(&recorder);
+  let pos = glyph_rows(&fixture.frame(Vec::new()).shapes, "second")[0].center();
+  fixture.frame(vec![Event::PointerMoved(pos)]);
+  let button =
+    |pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+  fixture.frame(vec![button(true)]);
+  fixture.frame(vec![button(false)]);
+  assert_eq!(recorder.0.borrow().as_slice(), ["second"], "the text of the click");
+}
+
 /// A click just before the link on each of its rows, on plain text or in the indent of a wrapped row, and just
 /// after the link on its last row, on plain text, does not open the link.
 #[test]

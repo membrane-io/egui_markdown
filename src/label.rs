@@ -17,7 +17,8 @@ use egui::epaint::text::ByteRangeExt as _;
 #[cfg(not(feature = "syntax_highlighting"))]
 use crate::layout::highlight_code;
 use crate::layout::{
-  build_layout, code_block_indent, needs_segmentation, section_for_char, CodeThemeArg, LayoutResult,
+  body_line_height, build_layout, is_later_link_run, item_block_indent, link_runs, link_text, needs_segmentation,
+  section_for_char, CodeThemeArg, LayoutResult,
 };
 #[cfg(feature = "syntax_highlighting")]
 use crate::layout::{scrolling_code_galley, StreamingCodeCache};
@@ -984,7 +985,7 @@ impl<'a> MarkdownLabel<'a> {
     // After a block, skip the newlines that follow it. Add block spacing only when content follows, as
     // `before_block` does, so that a block at the end leaves no space below it.
     let after_block = |i: &mut usize, text_start: &mut usize, end: usize, ui: &mut Ui| {
-      while *text_start < end && matches!(tokens[*text_start], Token::Newline) {
+      while *text_start < end && is_blank(&tokens[*text_start]) {
         *text_start += 1;
         *i += 1;
       }
@@ -996,7 +997,7 @@ impl<'a> MarkdownLabel<'a> {
     while i < end {
       match &tokens[i] {
         Token::Table(data) => {
-          let had_content = text_start < i;
+          let had_content = has_content(&tokens[text_start..i]);
           self.flush_text_range(ui, tokens, font, color, text_start, i, style, revision, out);
           before_block(had_content, ui);
           let block_sz_id = self.id.with(("block_sz", i));
@@ -1026,12 +1027,8 @@ impl<'a> MarkdownLabel<'a> {
           after_block(&mut i, &mut text_start, end, ui);
         }
         Token::CodeBlock { text, language } if self.scroll_code_blocks => {
-          // The empty marker that the parser puts before a code block in a list item gives the x of the
-          // block. It is not text, so the flush leaves it out.
-          let previous = i.checked_sub(1).filter(|&p| p >= text_start).map(|p| &tokens[p]);
-          let indent = code_block_indent(ui, previous, font, 0, style);
-          let text_end = if indent.is_some() { i - 1 } else { i };
-          let had_content = text_start < text_end;
+          let (indent, markers, text_end) = item_block(ui, tokens, text_start, i, font, style);
+          let had_content = has_content(&tokens[text_start..text_end]);
           self.flush_text_range(ui, tokens, font, color, text_start, text_end, style, revision, out);
           before_block(had_content, ui);
           let block_sz_id = self.id.with(("block_sz", i));
@@ -1040,6 +1037,12 @@ impl<'a> MarkdownLabel<'a> {
             text_start = i;
             after_block(&mut i, &mut text_start, end, ui);
             continue;
+          }
+          if let Some(markers) = markers {
+            // The row of the markers ends at the bottom of the first line of code, as in the galley.
+            let code_row = ui.fonts_mut(|f| f.row_height(&FontId::monospace(code_font_size)));
+            let offset = style.code_block.padding[1] + code_row - body_line_height(ui, font, style);
+            self.show_markers_beside_block(ui, tokens, font, color, markers, i, offset, style, revision, out);
           }
           let before = ui.available_rect_before_wrap().min;
           let show = |ui: &mut Ui| {
@@ -1073,7 +1076,7 @@ impl<'a> MarkdownLabel<'a> {
           after_block(&mut i, &mut text_start, end, ui);
         }
         Token::Image { alt, url, title, width, height, link } => {
-          let had_content = text_start < i;
+          let had_content = has_content(&tokens[text_start..i]);
           self.flush_text_range(ui, tokens, font, color, text_start, i, style, revision, out);
           before_block(had_content, ui);
           let block_sz_id = self.id.with(("block_sz", i));
@@ -1125,22 +1128,30 @@ impl<'a> MarkdownLabel<'a> {
           text_start = i;
           after_block(&mut i, &mut text_start, end, ui);
         }
-        Token::Link { text, href, .. } if self.link_handler.is_some_and(|h| h.is_block_widget(href)) => {
-          let had_content = text_start < i;
+        Token::Link { href, .. }
+          if !is_later_link_run(tokens, i) && self.link_handler.is_some_and(|h| h.is_block_widget(href)) =>
+        {
+          let had_content = has_content(&tokens[text_start..i]);
           self.flush_text_range(ui, tokens, font, color, text_start, i, style, revision, out);
           before_block(had_content, ui);
+          // One widget for the whole link, with the text of all its runs.
+          let runs = link_runs(&tokens[..end], i);
           let handler = self.link_handler.unwrap();
-          if let Some(response) = handler.block_widget(ui, text, href) {
+          if let Some(response) = handler.block_widget(ui, &link_text(tokens, runs.clone()), href) {
             out.add(response.rect);
           }
-          i += 1;
+          i = runs.end() + 1;
           text_start = i;
           after_block(&mut i, &mut text_start, end, ui);
         }
         Token::BlockquoteStart => {
-          let had_content = text_start < i;
-          self.flush_text_range(ui, tokens, font, color, text_start, i, style, revision, out);
+          let (item_indent, markers, text_end) = item_block(ui, tokens, text_start, i, font, style);
+          let had_content = has_content(&tokens[text_start..text_end]);
+          self.flush_text_range(ui, tokens, font, color, text_start, text_end, style, revision, out);
           before_block(had_content, ui);
+          if let Some(markers) = markers {
+            self.show_markers_beside_block(ui, tokens, font, color, markers, i, 0.0, style, revision, out);
+          }
 
           // Find the matching BlockquoteEnd.
           let bq_start = i + 1;
@@ -1166,7 +1177,7 @@ impl<'a> MarkdownLabel<'a> {
 
           let indent = style.blockquote.indent_per_depth;
           let mut child_rect = ui.available_rect_before_wrap();
-          child_rect.min.x += indent;
+          child_rect.min.x += item_indent.unwrap_or(0.0) + indent;
 
           let mut child_ui = ui.new_child(UiBuilder::new().id_salt(self.id.with(("bq", i))).max_rect(child_rect));
           self.render_token_range(
@@ -1212,6 +1223,28 @@ impl<'a> MarkdownLabel<'a> {
 
     // Flush remaining text.
     self.flush_text_range(ui, tokens, font, color, text_start, end, style, revision, out);
+  }
+
+  /// Show the list markers `start..end`, the markers of an item that starts with a block, left of the block, `offset`
+  /// below its top. The markers take no space, so the block below them gives the height.
+  #[allow(clippy::too_many_arguments)]
+  fn show_markers_beside_block(
+    &self,
+    ui: &mut Ui,
+    tokens: &[Token<'_>],
+    font: &FontId,
+    color: Color32,
+    start: usize,
+    end: usize,
+    offset: f32,
+    style: &MarkdownStyle,
+    revision: Revision,
+    out: &mut Rendered,
+  ) {
+    let mut rect = ui.available_rect_before_wrap();
+    rect.min.y += offset;
+    let mut marker_ui = ui.new_child(UiBuilder::new().id_salt(self.id.with(("markers", start))).max_rect(rect));
+    self.flush_text_range(&mut marker_ui, tokens, font, color, start, end, style, revision, out);
   }
 
   /// Show an image that the label does not load as a link with the text of [`crate::image::image_link_text`], and
@@ -1276,8 +1309,8 @@ impl<'a> MarkdownLabel<'a> {
     if start >= end {
       return;
     }
-    // A range of newlines and quote markers has no text.
-    if tokens[start..end].iter().all(|t| matches!(t, Token::Newline | Token::BlockquoteStart | Token::BlockquoteEnd)) {
+    // A range of newlines, empty texts and quote markers has no text.
+    if tokens[start..end].iter().all(|t| is_blank(t) || matches!(t, Token::BlockquoteStart | Token::BlockquoteEnd)) {
       return;
     }
 
@@ -1575,33 +1608,38 @@ impl<'a> MarkdownLabel<'a> {
     if underline {
       let link_color = link_style.and_then(|style| style.color).unwrap_or(ui.visuals().hyperlink_color);
       let stroke = Stroke::new(1.0_f32, link_color);
-      // Underline each section of the link, because `layout_link` can append more than one.
-      let target_token = token_index.unwrap();
+      // The characters of the link: the sections of all its runs, and each section that `layout_link` appends.
+      let link = link_runs(tokens, token_index.unwrap());
+      let mut chars: Option<(u32, u32)> = None;
       let mut sec_start_char = 0u32;
       for (sec_idx, &tok_idx) in section_to_token.iter().enumerate() {
         let section = &galley.job.sections[sec_idx];
         let sec_char_count = galley.job.text[section.byte_range.as_usize()].chars().count() as u32;
-        let sec_end_char = sec_start_char + sec_char_count;
-        let start_char = std::mem::replace(&mut sec_start_char, sec_end_char);
-        if tok_idx != target_token || sec_end_char <= start_char {
-          continue;
+        let start_char = sec_start_char;
+        sec_start_char += sec_char_count;
+        if link.contains(&tok_idx) && sec_char_count > 0 {
+          let end_char = start_char + sec_char_count;
+          chars = Some(chars.map_or((start_char, end_char), |(start, _)| (start, end_char)));
         }
-
-        let Some((sg, sr)) = glyph_at_index(galley, start_char) else { continue };
-        let Some((eg, er)) = glyph_at_index(galley, sec_end_char.saturating_sub(1)) else { continue };
-
-        for row_index in sr..=er {
-          let row = &galley.rows[row_index as usize];
-          let row_sg = if row_index == sr { Some(sg) } else { row.glyphs.first() };
-          let row_eg = if row_index == er { Some(eg) } else { last_non_whitespace_glyph(row) };
-          if let Some((sg, eg)) = row_sg.zip(row_eg) {
-            // The row is as tall as the markdown line height, which can be taller than the font. So the
-            // underline goes half way into the descent of the font, and not at the bottom of the row.
-            let descent = sg.font_height - sg.font_ascent;
-            let y = ui.painter().round_to_pixel_center(galley_pos.y + row.pos.y + sg.pos.y + descent * 0.5);
-            let x = galley_pos.x;
-            let (min_x, max_x) = (glyph_x(row, sg).min, glyph_x(row, eg).max);
-            ui.painter().line_segment([pos2(x + min_x, y), pos2(x + max_x, y)], stroke);
+      }
+      // One line on each row of the link, from its first glyph to its last on the row.
+      if let Some((start_char, end_char)) = chars {
+        if let (Some((sg, sr)), Some((eg, er))) =
+          (glyph_at_index(galley, start_char), glyph_at_index(galley, end_char.saturating_sub(1)))
+        {
+          for row_index in sr..=er {
+            let row = &galley.rows[row_index as usize];
+            let row_sg = if row_index == sr { Some(sg) } else { row.glyphs.first() };
+            let row_eg = if row_index == er { Some(eg) } else { last_non_whitespace_glyph(row) };
+            if let Some((sg, eg)) = row_sg.zip(row_eg) {
+              // The row is as tall as the markdown line height, which can be taller than the font. So the
+              // underline goes half way into the descent of the font, and not at the bottom of the row.
+              let descent = sg.font_height - sg.font_ascent;
+              let y = ui.painter().round_to_pixel_center(galley_pos.y + row.pos.y + sg.pos.y + descent * 0.5);
+              let x = galley_pos.x;
+              let (min_x, max_x) = (glyph_x(row, sg).min, glyph_x(row, eg).max);
+              ui.painter().line_segment([pos2(x + min_x, y), pos2(x + max_x, y)], stroke);
+            }
           }
         }
       }
@@ -1633,10 +1671,57 @@ impl<'a> MarkdownLabel<'a> {
     let token_index = section_to_token.get(section_index as usize).copied();
     let token = token_index.and_then(|idx| tokens.get(idx));
 
-    let Some(Token::Link { text, href, .. }) = token else { return false };
-    crate::layout::open_link(ui, response, self.link_handler, text, href);
+    let (Some(token_index), Some(Token::Link { href, .. })) = (token_index, token) else { return false };
+    let text = link_text(tokens, link_runs(tokens, token_index));
+    crate::layout::open_link(ui, response, self.link_handler, &text, href);
     true
   }
+}
+
+/// Whether `token` adds nothing to the text: a newline, or the empty text that the parser puts between two links
+/// next to each other.
+fn is_blank(token: &Token<'_>) -> bool {
+  match token {
+    Token::Newline => true,
+    Token::Text { text, .. } => text.is_empty(),
+    _ => false,
+  }
+}
+
+/// Whether `tokens`, the text before a block, show anything, so that the block has the space between two blocks
+/// above it.
+fn has_content(tokens: &[Token<'_>]) -> bool {
+  !tokens.iter().all(is_blank)
+}
+
+/// Where the block `tokens[block]`, a code block or a quote after the text that starts at `text_start`, goes in a
+/// list item: the x of the item text, the start of the markers that show left of the block, and the end of the text
+/// before the block.
+///
+/// The marker before the block gives the x: the empty marker that the parser puts before a later block of an item,
+/// which is not text, so the text before the block ends before it, or the markers of an item that starts with the
+/// block, which show on the row of its first line, so the text ends before them.
+fn item_block(
+  ui: &Ui,
+  tokens: &[Token<'_>],
+  text_start: usize,
+  block: usize,
+  font: &FontId,
+  style: &MarkdownStyle,
+) -> (Option<f32>, Option<usize>, usize) {
+  let previous = block.checked_sub(1).filter(|&p| p >= text_start).map(|p| &tokens[p]);
+  let indent = item_block_indent(ui, previous, font, 0, style);
+  let markers = markers_before_block(tokens, text_start, block);
+  let text_end = markers.or(indent.map(|_| block - 1)).unwrap_or(block);
+  (indent, markers, text_end)
+}
+
+/// The start of the list markers right before the block `tokens[block]`, after `start`, when the last of them has
+/// text: the markers of an item that starts with the block, as in `- > quote`. `None` when no such marker is there,
+/// as before the empty marker that the parser puts before a later block of an item.
+fn markers_before_block(tokens: &[Token<'_>], start: usize, block: usize) -> Option<usize> {
+  let first = (start..block).rev().take_while(|&at| tokens[at].is_list_marker()).last()?;
+  (!tokens[block - 1].text().is_empty()).then_some(first)
 }
 
 /// The token of each section in `sections`, after a `map_job` rewrote the sections that the layout built.
@@ -1752,10 +1837,12 @@ fn paint_inline_widgets(
   origin: Pos2,
 ) {
   for (start_char, end_char, token_index, font) in spans {
-    let (text, href) = match tokens.get(*token_index) {
-      Some(Token::Link { text, href, .. }) => (text.as_ref(), href.as_ref()),
+    // The widget shows the whole link, whose first run is the token of the widget.
+    let href = match tokens.get(*token_index) {
+      Some(Token::Link { href, .. }) => href.as_ref(),
       _ => continue,
     };
+    let text = link_text(tokens, link_runs(tokens, *token_index));
 
     let rows = inline_widget_rows(galley, origin, *start_char..*end_char);
     if rows.is_empty() {
@@ -1764,7 +1851,7 @@ fn paint_inline_widgets(
     // A child that does not allocate: the widget paints over the galley, and the cached size of a range that the
     // label culls is the size of the galley. `ui.push_id` would allocate an empty rect, and its item spacing.
     let mut child = ui.new_child(UiBuilder::new().id_salt(token_index));
-    handler.paint_inline_widget(&mut child, text, href, font, &rows);
+    handler.paint_inline_widget(&mut child, &text, href, font, &rows);
   }
 }
 

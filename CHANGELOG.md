@@ -32,6 +32,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   instead of stopping at once. ([#58])
 - An image without a size no longer stretches to fill the available width. It shows at its natural size, as in
   a browser, and shrinks only to the available width. ([#59])
+- `parse()` gives a `Token::Link` for each run of the text of a link with one style, so `[**bold** text](url)`
+  gives a token for `bold` and one for ` text`, each with its own `TokenStyle`, where it gave one token with the
+  text `bold text` and the style around the link. Outside a table, two links next to each other have an empty
+  `Token::Text` between them, so that the tokens of one link are the link tokens next to each other. The
+  `LinkHandler` still sees each link once, with its whole text, and with the font of the text around the link, in
+  bold when bold covers all its text and the app registers a bold font. Inline code and strikethrough in the link do not reach the
+  handler. ([#67])
 - A block outside the view with an image that loads is culled again, at the size that it has while the image
   loads. The label asks for the image on each frame, and lays out the block once the image has loaded or failed.
   It laid out the block on each frame until the image loaded, which egui's HTTP loader gives up on after 30
@@ -83,6 +90,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An image that failed to load, which shows its alt text, took the available height of egui's default fit, so below
   the view in a scroll area it was 0 high, and its height depended on where it was. It now has the size of its
   alt text in and out of the view, as a loaded image has its own size. ([#65])
+- An HTML block, which shows as written, had no space above it, and its first line joined the row of the paragraph
+  before it. Now it is a block of its own, with the space of a paragraph above and below it, as on GitHub.
+  ([#67])
+- The paragraphs of a footnote ran together on one row. Now each one starts a row, with the space between two
+  paragraphs above it. ([#67])
+- The rows that a task list item wraps onto started under its box, not under its text. ([#67])
+- A quote in a list item had its bar at the left edge of the list, and its text and its code blocks at the x of the
+  item text past the bar. Now the quote starts at the x of the item text, as on GitHub, and a list or a code block
+  in it lays out from the edge of the quote. ([#67])
+- A quote or a code block on the line of a list marker, as in `- > quote` or `` - ```bash ``, put the bullet on a
+  row of its own above the block. Now the bullet is on the row of the first line of the block, left of the block,
+  as on GitHub. ([#67])
+- An ordered list with `)` delimiters, as in `1)`, showed `1.`. Now its markers keep the delimiter of the source.
+  ([#67])
+- A loose list, with a blank line between its items, showed its items as close as the items of a tight list. Now
+  each item of a loose list has the space between two paragraphs above it, as on GitHub. ([#67])
+- The formatting in the text of a link, as in ``[**bold** and `code`](url)``, was lost, and the link showed as plain
+  link text. Now each formatted run of the link keeps its style, as on GitHub: italic, strikethrough, inline code,
+  and bold where the app registers a bold font. A hover on any run underlines the whole link, and a click on any
+  run opens it, with the text of the whole link. A link that the `LinkHandler` takes over, as a widget or with
+  `layout_link`, reaches the handler once with its whole text, and shows without formatting. A link in a table
+  cell still shows no formatting. ([#67])
 
 ## [0.2.0] - 2026-12-01
 
@@ -355,3 +384,4 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 [#63]: https://github.com/membrane-io/egui_markdown/pull/63
 [#64]: https://github.com/membrane-io/egui_markdown/pull/64
 [#65]: https://github.com/membrane-io/egui_markdown/pull/65
+[#67]: https://github.com/membrane-io/egui_markdown/pull/67
