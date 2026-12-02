@@ -651,16 +651,14 @@ pub fn build_layout(
           let highlighted_job = highlight_code(ui, &padded_text, lang, code_font_size, code_theme);
 
           let start_char = job.text.chars().count();
-          // In a list item, every line starts at the x of the item text. The empty marker before the
-          // block already moves the first line there.
-          let indent = item_block_indent(
-            ui,
-            token_index.checked_sub(1).map(|i| &tokens[i]),
-            &font_id,
-            blockquote_depth,
-            style_ref,
-          )
-          .unwrap_or(0.0);
+          // In a list item, every line starts at the x of the item text. The marker before the block, the empty
+          // marker before a later block of the item or the marker of an item that starts with the block, already
+          // moves the first line there.
+          let previous = token_index.checked_sub(1).map(|i| &tokens[i]);
+          let indent = item_block_indent(ui, previous, &font_id, blockquote_depth, style_ref).unwrap_or(0.0);
+          // The marker of an item that starts with the block holds the first glyph of the first line, so its wrap
+          // indent applies to that line.
+          let on_marker_row = previous.is_some_and(|token| token.is_list_marker() && !token.text().is_empty());
           // The left padding of the background is in the layout, after the pad space that starts each line.
           // The pad space stays at the x where the row starts, because a leading space before the first
           // glyph of a paragraph changes how egui wraps the paragraph.
@@ -670,6 +668,10 @@ pub fn build_layout(
             // Each source line is its own paragraph. The section that starts a line indents the
             // wrapped rows of that line by its leading whitespace and by the left padding.
             let line_indents = code_line_indents(ui, &padded_text, code_font_size);
+            if let Some(marker) = marker_section.filter(|_| on_marker_row).and_then(|index| job.sections.get_mut(index))
+            {
+              marker.wrap_indent = indent + pad_left + line_indents.first().copied().unwrap_or(0.0);
+            }
             let mut line_index = 0usize;
             let mut at_line_start = true;
             // The left padding that the next text of the line starts with.

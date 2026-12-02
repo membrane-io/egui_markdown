@@ -258,3 +258,19 @@ fn the_items_of_a_loose_list_have_the_space_between_paragraphs() {
     assert!((between - gap).abs() < 0.5, "{md:?}: {above:?} and {below:?} are {between} apart, two paragraphs {gap}");
   }
 }
+
+/// The rows that the first line of a code block on the line of a list marker wraps onto start at the code of the
+/// line, past the left padding of the block, as the wrapped rows of a code block after the item text do.
+#[test]
+fn a_wrapped_first_line_of_a_code_block_on_the_marker_line_keeps_its_padding() {
+  let md = "- ```\n  long first line of code that wraps around at a narrow width for sure yes\n  ```\n";
+  let painted = paint(md, 260.0, false);
+  let code_x = painted.x_of("long");
+  let wrapped = painted.row_after("long");
+  assert!(
+    (wrapped.xs[0] - code_x).abs() < 1.0,
+    "the wrapped row {:?} starts at x {}, and the code of its line at x {code_x}",
+    wrapped.text,
+    wrapped.xs[0]
+  );
+}
