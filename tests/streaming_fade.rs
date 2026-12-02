@@ -94,7 +94,7 @@ fn galleys(text: &str, width: f32, ahead: usize) -> Vec<(String, Arc<Galley>, Ar
 /// The fade of each prefix of `text` puts each glyph, row and background where the job without the fade does.
 fn assert_fade_moves_nothing(text: &str, width: f32) {
   let galleys = galleys(text, width, 0);
-  assert!(galleys.len() > text.len() / 2, "the label applies the map to most prefixes");
+  assert!(galleys.len() > text.chars().count() / 2, "the label applies the map to most prefixes");
   for (prefix, plain, faded) in galleys {
     assert_eq!(glyphs(&faded), glyphs(&plain), "at width {width}, the glyphs of {prefix:?}");
     assert_eq!(meshes(&faded), meshes(&plain), "at width {width}, the backgrounds and lines of {prefix:?}");
@@ -115,6 +115,21 @@ fn inline_code_keeps_its_width_while_it_fades_in() {
 #[test]
 fn a_word_keeps_its_kerning_while_it_fades_in() {
   assert_fade_moves_nothing("Text", 600.0);
+}
+
+/// egui guesses the direction of each section from its first letter, and has no bidi, so a split before a
+/// right-to-left word would shape that word from right to left and reverse the order of its glyphs.
+#[test]
+fn right_to_left_words_keep_their_order_while_they_fade_in() {
+  for text in [
+    "Hello שלום עולם and more words here",
+    "שלום עולם שלום",
+    "مرحبا بالعالم مرحبا",
+    "- An item with שלום עולם in it\n- And `שלום עולם` in code",
+    "Words in Привет мир and Γειά σου κόσμε",
+  ] {
+    assert_fade_moves_nothing(text, 600.0);
+  }
 }
 
 /// The reason that the fade keeps a section with a background whole, as the `map_job` docs give it: egui paints

@@ -622,6 +622,11 @@ impl<'a> MarkdownLabel<'a> {
   ///   fields of a piece, as a fade of the background color does, paints its own corners and stroke.
   /// - Split only where a word starts. egui shapes each section on its own, so a split inside a word drops the
   ///   kerning between the two characters at the split.
+  /// - Keep a section with right-to-left text, as Hebrew and Arabic have, in one piece. egui has no bidi: it
+  ///   places the sections from left to right, and shapes each one in the direction of its first letter. A piece
+  ///   that starts with a right-to-left word reverses the order of its glyphs.
+  ///
+  /// These rules assume that egui lays out the rows from left to right, as egui 0.38 does.
   ///
   /// The `fade.rs` module of the `streaming` example fades in the newest words this way.
   pub fn map_job<F>(self, f: Option<F>) -> Self

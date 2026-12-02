@@ -17,6 +17,9 @@ pub const FADE_CHARS: usize = 40;
 ///   word would drop the kerning between the two characters at the split.
 /// - A section with a background, as inline code has, stays whole. Each piece of a split section would take
 ///   the left and right margin of the background in the layout.
+/// - A section with a right-to-left letter, as Hebrew and Arabic have, stays whole. egui guesses the direction of
+///   each section from its first letter, so a piece that starts with a right-to-left word would reverse the order
+///   of its glyphs.
 pub fn fade_in_newest(mut job: LayoutJob, ahead: usize) -> LayoutJob {
   // The index of the next character of the stream, and of the first character that fades.
   let next = job.text.chars().count() + ahead;
@@ -30,7 +33,8 @@ pub fn fade_in_newest(mut job: LayoutJob, ahead: usize) -> LayoutJob {
   let mut sections = Vec::new();
   for mut section in std::mem::take(&mut job.sections) {
     let (start, end) = (section.byte_range.start.0, section.byte_range.end.0);
-    if end <= fade_start || start == end || has_background(&section.format) {
+    let text = &job.text[start..end];
+    if end <= fade_start || start == end || has_background(&section.format) || text.chars().any(is_right_to_left) {
       if fade_start < end {
         section.format.color = section.format.color.gamma_multiply(alpha(start));
       }
@@ -38,7 +42,6 @@ pub fn fade_in_newest(mut job: LayoutJob, ahead: usize) -> LayoutJob {
       continue;
     }
     // Give each word of the fade its own section and its own alpha. The part before the fade stays as it is.
-    let text = &job.text[start..end];
     let word_starts = text.char_indices().zip(text.chars().skip(1)).filter_map(|((offset, before), c)| {
       let at = start + offset + before.len_utf8();
       (before.is_whitespace() && !c.is_whitespace() && fade_start <= at).then_some(at)
@@ -64,4 +67,10 @@ fn has_background(format: &TextFormat) -> bool {
   format.background != Color32::TRANSPARENT
     || !format.background_stroke.is_empty()
     || format.background_margin != Margin::ZERO
+}
+
+/// Whether `c` is in a block of right-to-left scripts: the blocks that Unicode gives a right-to-left bidi class by
+/// default. They hold each script that egui shapes from right to left, such as Hebrew, Arabic, Syriac and Thaana.
+fn is_right_to_left(c: char) -> bool {
+  matches!(u32::from(c), 0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF | 0x10800..=0x10FFF | 0x1E800..=0x1EFFF)
 }

@@ -18,8 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - The docs of `MarkdownLabel::map_job` say how a map that splits sections keeps the layout: it keeps the
-  empty sections that indent list items, keeps a section with a background in one piece, and splits only
-  where a word starts. ([#58])
+  empty sections that indent list items, keeps a section with a background or with right-to-left text in one
+  piece, and splits only where a word starts. ([#58])
 
 ### Fixed
 
