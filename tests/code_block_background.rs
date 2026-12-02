@@ -222,8 +222,9 @@ fn a_code_block_that_goes_back_to_empty_has_the_box_of_a_new_empty_block() {
 }
 
 /// Replies with a fence in a list item: under a bullet, under an ordered marker, in a nested item, under a wide
-/// marker, with tildes, with an indent other than the content indent of the item, and indented with a tab.
-const LIST_ITEM_FENCES: [&str; 8] = [
+/// marker, with tildes, with an indent other than the content indent of the item, indented with a tab, and on the
+/// line of the list marker.
+const LIST_ITEM_FENCES: [&str; 10] = [
   "Intro\n\n- Step:\n\n  ```bash\n  npm i\n  ```\n\nDone.",
   "Intro\n\n1. Step:\n   ```bash\n   npm i\n   ```\n\nDone.",
   "Intro\n\n- Outer:\n  - Inner:\n\n    ```bash\n    npm i\n    ```\n\nDone.",
@@ -232,6 +233,8 @@ const LIST_ITEM_FENCES: [&str; 8] = [
   "Intro\n\n- Step:\n\n ```bash\n npm i\n ```\n\nDone.",
   "Intro\n\n- Step:\n\n   ```bash\n   npm i\n   ```\n\nDone.",
   "Intro\n\n- Step:\n\n\t```bash\n\tnpm i\n\t```\n\nDone.",
+  "Intro\n\n- ```bash\n  npm i\n  ```\n\nDone.",
+  "Intro\n\n10. ```bash\n    npm i\n    ```\n\nDone.",
 ];
 
 /// A streamed fence in a list item shows one box from the prefix that opens it, because the fence that heal
@@ -260,5 +263,21 @@ fn a_streamed_fence_in_a_list_item_shows_one_box() {
       let shown = show_in(&ctx, &reply[..end], |label| label.heal(true).scroll_code_blocks(scroll));
       assert!(shown.backgrounds.len() <= 1, "{:?}, scroll {scroll}: {:?}", &reply[..end], shown.backgrounds);
     }
+  }
+}
+
+/// A run of backticks in an indented code block is code, so heal closes no fence after it, and the reply shows the
+/// one box of the indented block.
+#[test]
+fn a_run_of_backticks_in_an_indented_code_block_opens_no_fence() {
+  let reply = "Example:\n\n    ```\n    code\n\nMore text.";
+  for scroll in [false, true] {
+    let ctx = Context::default();
+    let ends = reply.char_indices().map(|(at, _)| at).skip(1).chain([reply.len()]);
+    for end in ends {
+      let shown = show_in(&ctx, &reply[..end], |label| label.heal(true).scroll_code_blocks(scroll));
+      assert!(shown.backgrounds.len() <= 1, "{:?}, scroll {scroll}: {:?}", &reply[..end], shown.backgrounds);
+    }
+    assert_eq!(show(reply, |label| label.heal(true).scroll_code_blocks(scroll)).backgrounds.len(), 1);
   }
 }
