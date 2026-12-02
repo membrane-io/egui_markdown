@@ -1748,9 +1748,10 @@ fn paint_inline_widgets(
     if rows.is_empty() {
       continue;
     }
-    ui.push_id(token_index, |ui| {
-      handler.paint_inline_widget(ui, text, href, font, &rows);
-    });
+    // A child that does not allocate: the widget paints over the galley, and the cached size of a range that the
+    // label culls is the size of the galley. `ui.push_id` would allocate an empty rect, and its item spacing.
+    let mut child = ui.new_child(UiBuilder::new().id_salt(token_index));
+    handler.paint_inline_widget(&mut child, text, href, font, &rows);
   }
 }
 

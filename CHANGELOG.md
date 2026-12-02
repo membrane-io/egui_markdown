@@ -70,6 +70,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `calculate_size` measured the same wrong height. Now the label does not cull a block with an image that loads,
   and the image takes its size when it loads. The label lays out that block on each frame until the image loads,
   and culls it again after. ([#64])
+- A paragraph with an inline widget, such as a status badge, had the y of `Spacing::item_spacing` below it for each
+  widget, but only while it was in the view. Outside the view it kept the height of its text, so from the second
+  frame a label that culled was shorter than one that culled nothing, by 12 points for the showcase, and
+  `calculate_size` then measured the shorter height. The label now paints an inline widget in a child `Ui` that
+  allocates no space, so the paragraph has the height of its text, in and out of the view. A
+  `LinkHandler::paint_inline_widget` that allocates space in its `Ui` no longer makes the label taller. ([#NN])
 
 ## [0.2.0] - 2026-12-01
 
