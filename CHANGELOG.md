@@ -34,6 +34,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   list item with a closing fence in the item, so the fence shows one box. ([#56])
 - Heal did not find a fence that starts on the line of a list marker, as in `` - ```bash ``, and added a backtick
   to its code while it streamed. ([#56])
+- A code block has the same space above and below it with `scroll_code_blocks` on and off: the space that the
+  label puts between two blocks, such as between a paragraph and a table. Without `scroll_code_blocks`, two code
+  blocks next to each other were 5 points apart, and a code block was 11 points from text, where a scrolling code
+  block was 12 points from both. A code block without `scroll_code_blocks` now follows
+  `MarkdownStyle::block_spacing` and the y of `Spacing::item_spacing`, as a scrolling one does, so with a larger
+  `block_spacing` the space grows by more than 1 point: with a `block_spacing` of 40, a code block is 44 points
+  from text, where it was 11. ([#61])
 
 ## [0.2.0] - 2026-12-01
 
@@ -299,3 +306,4 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 [#56]: https://github.com/membrane-io/egui_markdown/pull/56
 [#57]: https://github.com/membrane-io/egui_markdown/pull/57
 [#58]: https://github.com/membrane-io/egui_markdown/pull/58
+[#61]: https://github.com/membrane-io/egui_markdown/pull/61

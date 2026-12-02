@@ -136,6 +136,8 @@ fn frame_key(
   (table.cell_margin, line_widths.map(|stroke| stroke.width.to_bits())).hash(&mut hasher);
   // A task list box is as wide as the egui checkbox at the body size.
   (ui.spacing().icon_width.to_bits(), TextStyle::Body.resolve(ui.style()).size.to_bits()).hash(&mut hasher);
+  // The blank row next to a code block holds the space between two blocks, which holds the item spacing.
+  ui.spacing().item_spacing.y.to_bits().hash(&mut hasher);
   (code_theme_identity(ui, code_theme), fonts_epoch(ui.ctx())).hash(&mut hasher);
   hasher.finish()
 }
