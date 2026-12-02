@@ -551,7 +551,8 @@ fn an_image_in_a_link_is_part_of_the_link() {
 }
 
 /// `calculate_size` measures an image that the label does not load as tall as `show` shows it, in each place. The
-/// width of a table is the available width in `calculate_size`, so the widths can differ.
+/// widths can differ: in `calculate_size`, a table and an image block that shows as a link or as text, such as
+/// `![alt](url)`, take the available width, as an image does without the `images` feature.
 #[test]
 fn an_image_that_does_not_load_measures_as_it_shows() {
   for answer in [ImageLoad::Link, ImageLoad::Text] {
