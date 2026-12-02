@@ -266,8 +266,8 @@ fn a_streamed_fence_in_a_list_item_shows_one_box() {
   }
 }
 
-/// A run of backticks in an indented code block is code, so heal closes no fence after it, and the reply shows the
-/// one box of the indented block.
+/// A run of backticks in an indented code block is code, so heal closes no fence after it, the reply shows the one
+/// box of the indented block, and heal leaves the complete reply as it is.
 #[test]
 fn a_run_of_backticks_in_an_indented_code_block_opens_no_fence() {
   let reply = "Example:\n\n    ```\n    code\n\nMore text.";
@@ -280,4 +280,5 @@ fn a_run_of_backticks_in_an_indented_code_block_opens_no_fence() {
     }
     assert_eq!(show(reply, |label| label.heal(true).scroll_code_blocks(scroll)).backgrounds.len(), 1);
   }
+  assert!(matches!(egui_markdown::heal(reply), std::borrow::Cow::Borrowed(_)), "{:?}", egui_markdown::heal(reply));
 }
