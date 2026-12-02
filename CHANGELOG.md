@@ -19,7 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The docs of `MarkdownLabel::map_job` say how a map that splits sections keeps the layout: it keeps the
   empty sections that indent list items, keeps a section with a background in one piece, and splits only
-  where a word starts.
+  where a word starts. ([#58])
 
 ### Fixed
 
@@ -31,7 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   to its code while it streamed. ([#56])
 - The fade of the `streaming` example no longer moves the text. A list item showed at the left edge, and
   inline code was wider, until the text left the fade. The example fades in words instead of characters, so
-  that it keeps the kerning, and the fade finishes after the last character instead of stopping at once.
+  that it keeps the kerning, and the fade finishes after the last character instead of stopping at once. ([#58])
 
 ## [0.2.0] - 2026-12-01
 
@@ -296,3 +296,4 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 [#53]: https://github.com/membrane-io/egui_markdown/pull/53
 [#56]: https://github.com/membrane-io/egui_markdown/pull/56
 [#57]: https://github.com/membrane-io/egui_markdown/pull/57
+[#58]: https://github.com/membrane-io/egui_markdown/pull/58
