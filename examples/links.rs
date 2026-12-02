@@ -112,7 +112,8 @@ impl LinkHandler for Handler {
 }
 
 /// The text of a status badge. No-break spaces pad it, so that a row does not end with the space at the start of
-/// the badge, and the badge moves to the next row as a whole while it fits.
+/// the badge, and the badge moves to the next row as a whole while it fits. A copy of the text, and the text that a
+/// screen reader reads, hold the no-break spaces too. That is deliberate.
 fn badge_text(text: &str) -> String {
   format!("\u{a0}{text}\u{a0}")
 }
