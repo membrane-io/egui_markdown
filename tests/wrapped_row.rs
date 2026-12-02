@@ -254,8 +254,8 @@ fn a_hover_and_a_click_on_each_row_of_a_wrapped_link_reach_the_link() {
   }
 }
 
-/// A link with formatted runs, bold text and inline code, is one link: a hover on any run underlines each run on
-/// each row of the link, and a click on any run opens the link.
+/// A link with formatted runs, bold text and inline code, is one link: a hover on any run underlines the link with
+/// one line on each of its rows, from its first glyph to its last on the row, and a click on any run opens the link.
 #[test]
 fn a_hover_and_a_click_on_each_run_of_a_formatted_link_reach_the_whole_link() {
   let text = "A link that wraps: [this **link text** is long enough to wrap onto the next `row` of the \
@@ -273,6 +273,7 @@ fn a_hover_and_a_click_on_each_run_of_a_formatted_link_reach_the_whole_link() {
         .iter()
         .filter(|[a, _]| row.baseline - 1.0 < a.y && a.y <= row.baseline + row.descent + 2.0)
         .collect();
+      assert_eq!(on_row.len(), 1, "a hover on {run:?} draws one underline on the row {:?}: {on_row:?}", row.text);
       let left = on_row.iter().map(|[a, _]| a.x).fold(f32::INFINITY, f32::min);
       let right = on_row.iter().map(|[_, b]| b.x).fold(f32::NEG_INFINITY, f32::max);
       assert!(

@@ -1595,33 +1595,38 @@ impl<'a> MarkdownLabel<'a> {
     if underline {
       let link_color = link_style.and_then(|style| style.color).unwrap_or(ui.visuals().hyperlink_color);
       let stroke = Stroke::new(1.0_f32, link_color);
-      // Underline each section of each run of the link, because `layout_link` can append more than one.
+      // The characters of the link: the sections of all its runs, and each section that `layout_link` appends.
       let link = link_runs(tokens, token_index.unwrap());
+      let mut chars: Option<(u32, u32)> = None;
       let mut sec_start_char = 0u32;
       for (sec_idx, &tok_idx) in section_to_token.iter().enumerate() {
         let section = &galley.job.sections[sec_idx];
         let sec_char_count = galley.job.text[section.byte_range.as_usize()].chars().count() as u32;
-        let sec_end_char = sec_start_char + sec_char_count;
-        let start_char = std::mem::replace(&mut sec_start_char, sec_end_char);
-        if !link.contains(&tok_idx) || sec_end_char <= start_char {
-          continue;
+        let start_char = sec_start_char;
+        sec_start_char += sec_char_count;
+        if link.contains(&tok_idx) && sec_char_count > 0 {
+          let end_char = start_char + sec_char_count;
+          chars = Some(chars.map_or((start_char, end_char), |(start, _)| (start, end_char)));
         }
-
-        let Some((sg, sr)) = glyph_at_index(galley, start_char) else { continue };
-        let Some((eg, er)) = glyph_at_index(galley, sec_end_char.saturating_sub(1)) else { continue };
-
-        for row_index in sr..=er {
-          let row = &galley.rows[row_index as usize];
-          let row_sg = if row_index == sr { Some(sg) } else { row.glyphs.first() };
-          let row_eg = if row_index == er { Some(eg) } else { last_non_whitespace_glyph(row) };
-          if let Some((sg, eg)) = row_sg.zip(row_eg) {
-            // The row is as tall as the markdown line height, which can be taller than the font. So the
-            // underline goes half way into the descent of the font, and not at the bottom of the row.
-            let descent = sg.font_height - sg.font_ascent;
-            let y = ui.painter().round_to_pixel_center(galley_pos.y + row.pos.y + sg.pos.y + descent * 0.5);
-            let x = galley_pos.x;
-            let (min_x, max_x) = (glyph_x(row, sg).min, glyph_x(row, eg).max);
-            ui.painter().line_segment([pos2(x + min_x, y), pos2(x + max_x, y)], stroke);
+      }
+      // One line on each row of the link, from its first glyph to its last on the row.
+      if let Some((start_char, end_char)) = chars {
+        if let (Some((sg, sr)), Some((eg, er))) =
+          (glyph_at_index(galley, start_char), glyph_at_index(galley, end_char.saturating_sub(1)))
+        {
+          for row_index in sr..=er {
+            let row = &galley.rows[row_index as usize];
+            let row_sg = if row_index == sr { Some(sg) } else { row.glyphs.first() };
+            let row_eg = if row_index == er { Some(eg) } else { last_non_whitespace_glyph(row) };
+            if let Some((sg, eg)) = row_sg.zip(row_eg) {
+              // The row is as tall as the markdown line height, which can be taller than the font. So the
+              // underline goes half way into the descent of the font, and not at the bottom of the row.
+              let descent = sg.font_height - sg.font_ascent;
+              let y = ui.painter().round_to_pixel_center(galley_pos.y + row.pos.y + sg.pos.y + descent * 0.5);
+              let x = galley_pos.x;
+              let (min_x, max_x) = (glyph_x(row, sg).min, glyph_x(row, eg).max);
+              ui.painter().line_segment([pos2(x + min_x, y), pos2(x + max_x, y)], stroke);
+            }
           }
         }
       }
