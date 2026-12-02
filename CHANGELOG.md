@@ -57,7 +57,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - On a wrapped row in a list item or a quote, the hover underline, the hover and click area of a link, inline
   widgets and task boxes were placed by the width of the row's indent to the left of their text. A click in the
   indent of a wrapped row, or on text just before a link on it, opened the link, and a click on the end of the
-  link did nothing. They now line up with their text. ([#63])
+  link did nothing. They now line up with their text. A pointer between two letters of a link no longer falls
+  through it. ([#63])
 
 ## [0.2.0] - 2026-12-01
 

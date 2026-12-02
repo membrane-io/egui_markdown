@@ -381,3 +381,127 @@ fn a_selection_on_wrapped_rows_of_a_list_item_copies_the_selected_text() {
     "bravo charlie sit, and then onto a third row with delta echo foxtrot golf hotel india juliet kilo"
   );
 }
+
+/// The x of the first glyph after the first `needle` on its last row, on the screen, or `None` when `needle`
+/// ends its row.
+fn x_after(shapes: &[ClippedShape], needle: &str) -> Option<f32> {
+  let texts = text_shapes(shapes);
+  let shape = texts.iter().find(|t| t.galley.text().contains(needle)).unwrap_or_else(|| panic!("no {needle:?}"));
+  let galley = &shape.galley;
+  let byte = galley.text().find(needle).unwrap();
+  let end = galley.text()[..byte].chars().count() + needle.chars().count();
+  let mut row_start = 0;
+  for row in &galley.rows {
+    let row_end = row_start + row.glyphs.len();
+    if end <= row_end {
+      return row.glyphs.get(end - row_start).map(|glyph| shape.pos.x + row.pos.x + glyph.pos.x);
+    }
+    row_start += row.char_count_including_newline().0;
+  }
+  None
+}
+
+/// What a sweep of the pointer over a link gives.
+struct Sweep {
+  /// The row and the x of each point on the link where a hover does not give the pointing hand and the underline,
+  /// or a click does not open the link.
+  dead: Vec<(usize, f32)>,
+  /// The x of each point just next to the link where a hover or a click reaches the link.
+  outside: Vec<f32>,
+}
+
+/// Sweep the pointer over each row of the link `needle` in a label of `text`, from the left edge of its glyphs to
+/// the right edge, in steps of a quarter of a point. A step lands on each whole point. Then hover and click just
+/// before the link on each row, and just after it and the start of the plain text after it on its last row. The
+/// link wraps over `rows` rows.
+fn sweep(text: &str, needle: &str, width: f32, pixels_per_point: f32, rows: usize) -> Sweep {
+  let mut fixture = Fixture::new(text);
+  fixture.width = width;
+  fixture.ctx.set_pixels_per_point(pixels_per_point);
+  let first = fixture.frame(Vec::new());
+  let link_rows = glyph_rows(&first.shapes, needle);
+  let after = x_after(&first.shapes, needle);
+  assert_eq!(link_rows.len(), rows, "the rows of the link in {text:?} at width {width}: {link_rows:?}");
+  let link_color = fixture.ctx.global_style().visuals.hyperlink_color;
+  // Hover `pos` and click there. Returns whether the hover and the click reach the link.
+  let hover_and_click = |pos: Pos2| {
+    let hovered = fixture.frame(vec![Event::PointerMoved(pos)]);
+    let button =
+      |pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    fixture.frame(vec![button(true)]);
+    let clicked = fixture.frame(vec![button(false)]);
+    let hover = hovered.cursor == CursorIcon::PointingHand && !underlines(&hovered.shapes, link_color).is_empty();
+    let click = clicked.link_clicked && clicked.urls == ["https://example.com"];
+    (hover, click)
+  };
+  let mut dead = Vec::new();
+  let mut outside = Vec::new();
+  for (index, row) in link_rows.iter().enumerate() {
+    let y = row.center().y;
+    let start = (row.x.min * 4.0).ceil() as i32;
+    let end = (row.x.max * 4.0).floor() as i32;
+    for x in (start..=end).map(|quarter| quarter as f32 / 4.0) {
+      if hover_and_click(pos2(x, y)) != (true, true) {
+        dead.push((index, x));
+      }
+    }
+    let before = row.x.min - 0.25;
+    if hover_and_click(pos2(before, y)) != (false, false) {
+      outside.push(before);
+    }
+  }
+  // Just past the right edge of the link and the start of the plain text after it, which can overlap.
+  let last = link_rows.last().unwrap();
+  let after = after.map_or(last.x.max, |after| after.max(last.x.max)) + 0.25;
+  if hover_and_click(pos2(after, last.center().y)) != (false, false) {
+    outside.push(after);
+  }
+  Sweep { dead, outside }
+}
+
+/// Asserts that each x on the link `needle` in a label of `text`, at each of `scales` pixels per point, reaches the
+/// link, and that an x just next to it does not. Says how many x are dead, and how many of them are on a whole
+/// point.
+fn assert_each_x_reaches_the_link(text: &str, needle: &str, width: f32, scales: &[f32], rows: usize) {
+  let mut failures = Vec::new();
+  for &pixels_per_point in scales {
+    let Sweep { dead, outside } = sweep(text, needle, width, pixels_per_point, rows);
+    let whole = dead.iter().filter(|(_, x)| x.fract() == 0.0).count();
+    if !dead.is_empty() || !outside.is_empty() {
+      failures.push(format!(
+        "at {pixels_per_point} pixels per point, {} dead x, {whole} of them on a whole point: {dead:?}; \
+         reached from next to the link: {outside:?}",
+        dead.len(),
+      ));
+    }
+  }
+  assert!(failures.is_empty(), "the link in {text:?} at width {width}:\n{}", failures.join("\n"));
+}
+
+/// Each x on a link that starts the row that a list item wraps onto reaches the link, also between two of its
+/// letters. egui rounds the x of a glyph to a pixel but not its width, and the wrap indent is a fraction of a
+/// point, so a whole point can fall between two glyphs.
+#[test]
+fn each_x_on_a_link_at_the_start_of_a_wrapped_row_reaches_the_link() {
+  let text = "- aaaa bbbb cccc dddd eeee ffff gggg hhhh iiii jjjj kkkk llll mmmm nnnn oooo \
+              [linkatstart here](https://example.com) zz";
+  let shapes = Fixture::new(text).frame(Vec::new()).shapes;
+  let rows = glyph_rows(&shapes, "oooo linkatstart here zz");
+  assert_eq!(rows.len(), 2, "the link starts a wrapped row: {rows:?}");
+  assert!(rows[1].row_x > 0.0 && rows[1].text == "linkatstart here zz", "the wrapped row: {rows:?}");
+  assert_each_x_reaches_the_link(text, "linkatstart here", WIDTH, &[1.0], 1);
+}
+
+/// Each x on each row of a link that wraps over three rows of a list item reaches the link.
+#[test]
+fn each_x_on_a_link_over_three_rows_reaches_the_link() {
+  let text = format!("- A link that wraps: [{LINK_TEXT}](https://example.com) and then plain text.");
+  assert_each_x_reaches_the_link(&text, LINK_TEXT, 200.0, &[1.0], 3);
+}
+
+/// Each x on each row of a link that wraps in a paragraph reaches the link, at 1, 1.25 and 1.5 pixels per point.
+#[test]
+fn each_x_on_an_unindented_link_reaches_the_link_at_each_scale() {
+  let text = format!("A link that wraps: [{LINK_TEXT}](https://example.com) and then plain text.");
+  assert_each_x_reaches_the_link(&text, LINK_TEXT, WIDTH, &[1.0, 1.25, 1.5], 2);
+}

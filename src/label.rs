@@ -1894,13 +1894,33 @@ pub fn cursor_from_pos(galley: &Galley, pos: Pos2) -> Option<u32> {
   for row in &galley.rows {
     let is_pos_within_row = row.min_y() <= pos.y && pos.y <= row.max_y();
     if is_pos_within_row {
-      if let Some(column) = row.glyphs.iter().position(|glyph| glyph_x(row, glyph).contains(pos.x)) {
+      if let Some(column) = column_at_x(row, pos.x) {
         return Some(index + column as u32);
       }
     }
     index += row.char_count_including_newline().0 as u32;
   }
   None
+}
+
+/// The index of the glyph on `row` under `x`, or `None` when `x` is before the first glyph or after the last.
+///
+/// egui rounds the x of each glyph to a pixel but not its width, so two glyphs can leave a gap of up to a pixel
+/// between them, or overlap. An `x` in a gap is on the glyph before it, so that a glyph reaches to the start of
+/// the next one. Where a glyph overlaps a space, `x` is on the glyph, which has ink where the space has none, so
+/// that a link reaches to the ends of its underline.
+fn column_at_x(row: &PlacedRow, x: f32) -> Option<usize> {
+  let contains = |glyph: &Glyph| glyph_x(row, glyph).contains(x);
+  let on_ink = row.glyphs.iter().position(|glyph| !glyph.chr.is_whitespace() && contains(glyph));
+  if let Some(column) = on_ink.or_else(|| row.glyphs.iter().position(contains)) {
+    return Some(column);
+  }
+  let start = row.glyphs.iter().map(|glyph| glyph_x(row, glyph).min).reduce(f32::min)?;
+  let end = row.glyphs.iter().map(|glyph| glyph_x(row, glyph).max).reduce(f32::max)?;
+  if x < start || end < x {
+    return None;
+  }
+  row.glyphs.iter().rposition(|glyph| glyph_x(row, glyph).min <= x)
 }
 
 /// The x range of `glyph` on `row` in its galley, from its left edge to its right edge.
