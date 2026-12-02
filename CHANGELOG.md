@@ -24,7 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Heal did not find a fence that starts on the line of a list marker, as in `` - ```bash ``, and added a backtick
   to its code while it streamed. ([#56])
 - A link from `LinkHandler::layout_link` with no `line_height` had the row height of its font, so a row that
-  held only that link was shorter than a row of text. It now gets the row height of the text around it.
+  held only that link was shorter than a row of text. It now gets the row height of the text around it. ([#60])
 
 ## [0.2.0] - 2026-12-01
 
@@ -289,3 +289,4 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 [#53]: https://github.com/membrane-io/egui_markdown/pull/53
 [#56]: https://github.com/membrane-io/egui_markdown/pull/56
 [#57]: https://github.com/membrane-io/egui_markdown/pull/57
+[#60]: https://github.com/membrane-io/egui_markdown/pull/60
