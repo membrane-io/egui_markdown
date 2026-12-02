@@ -246,7 +246,20 @@ pub struct LinkStyle {
 /// An image that the label does not load shows its alt text, or its URL when the alt text is empty. An image
 /// in a link that the label does not load is part of the link, for [`Self::Link`] and [`Self::Text`]: it shows
 /// its alt text, or the href of the link when the alt text is empty.
+///
+/// A later version can add an answer, so a `match` outside this crate needs a wildcard arm:
+///
+/// ```compile_fail
+/// # use egui_markdown::ImageLoad;
+/// fn loads(answer: ImageLoad) -> bool {
+///   match answer {
+///     ImageLoad::Load => true,
+///     ImageLoad::Link | ImageLoad::Text => false,
+///   }
+/// }
+/// ```
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum ImageLoad {
   /// Load the image and show it.
   #[default]
