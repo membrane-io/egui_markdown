@@ -58,7 +58,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the height of its loading square until it scrolled into the view, as in a streamed reply that the user scrolled
   up from. The label and the scroll bar were too short, and jumped when the image came into the view, and
   `calculate_size` measured the same wrong height. Now the label does not cull a block with an image that loads,
-  and the image takes its size when it loads.
+  and the image takes its size when it loads. ([#64])
 
 ## [0.2.0] - 2026-12-01
 
@@ -327,3 +327,4 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 [#59]: https://github.com/membrane-io/egui_markdown/pull/59
 [#60]: https://github.com/membrane-io/egui_markdown/pull/60
 [#61]: https://github.com/membrane-io/egui_markdown/pull/61
+[#64]: https://github.com/membrane-io/egui_markdown/pull/64
