@@ -36,9 +36,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   gives a token for `bold` and one for ` text`, each with its own `TokenStyle`, where it gave one token with the
   text `bold text` and the style around the link. Outside a table, two links next to each other have an empty
   `Token::Text` between them, so that the tokens of one link are the link tokens next to each other. The
-  `LinkHandler` still sees each link once, with its whole text, and with the font of the text around the link and
-  the bold and the italic that cover all its text. Inline code and strikethrough in the link do not reach the
+  `LinkHandler` still sees each link once, with its whole text, and with the font of the text around the link, in
+  bold when bold covers all its text and the app registers a bold font. Inline code and strikethrough in the link do not reach the
   handler. ([#67])
+- A block outside the view with an image that loads is culled again, at the size that it has while the image
+  loads. The label asks for the image on each frame, and lays out the block once the image has loaded or failed.
+  It laid out the block on each frame until the image loaded, which egui's HTTP loader gives up on after 30
+  seconds: a frame with 500 tables below the view, each with an image that does not load, took 2.7 ms where it
+  now takes 0.16 ms. ([#65])
 
 ### Fixed
 
@@ -74,9 +79,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An image without a size that was outside the view when it finished loading, in a block or in a table cell, kept
   the height of its loading square until it scrolled into the view, as in a streamed reply that the user scrolled
   up from. The label and the scroll bar were too short, and jumped when the image came into the view, and
-  `calculate_size` measured the same wrong height. Now the label does not cull a block with an image that loads,
-  and the image takes its size when it loads. The label lays out that block on each frame until the image loads,
-  and culls it again after. ([#64])
+  `calculate_size` measured the same wrong height. Now the image takes its size when it loads, also outside the
+  view. ([#64])
+- A paragraph with an inline widget, such as a status badge, had the item spacing of its parent `Ui` after it for each
+  widget, but only while it was in the view. Outside the view it kept the height of its text, so from the second
+  frame a label that culled was shorter than one that culled nothing, by 12 points for the showcase, and
+  `calculate_size` then measured the shorter height. The label now paints an inline widget in a child `Ui` that
+  allocates no space, so the paragraph has the height of its text, in and out of the view. A
+  `LinkHandler::paint_inline_widget` that allocates space in its `Ui` no longer makes the label taller. ([#65])
+- An image that failed to load, which shows its alt text, took the available height of egui's default fit, so below
+  the view in a scroll area it was 0 high, and its height depended on where it was. It now has the size of its
+  alt text in and out of the view, as a loaded image has its own size. ([#65])
 - An HTML block, which shows as written, had no space above it, and its first line joined the row of the paragraph
   before it. Now it is a block of its own, with the space of a paragraph above and below it, as on GitHub.
   ([#67])
@@ -370,4 +383,5 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 [#62]: https://github.com/membrane-io/egui_markdown/pull/62
 [#63]: https://github.com/membrane-io/egui_markdown/pull/63
 [#64]: https://github.com/membrane-io/egui_markdown/pull/64
+[#65]: https://github.com/membrane-io/egui_markdown/pull/65
 [#67]: https://github.com/membrane-io/egui_markdown/pull/67

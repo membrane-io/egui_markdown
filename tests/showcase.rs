@@ -15,9 +15,8 @@
 //! feature: `cargo test --features images --test showcase`. The tests named `known_bug_` pin bugs that the other
 //! tests work around. Each fails once its bug is fixed, and says which workaround to remove.
 
-use egui::text::LayoutJob;
-use egui::{vec2, Color32, Context, FontId, Id, RawInput, Rect, Ui, UiBuilder, Vec2};
-use egui_markdown::{heal, parse, ImageLoad, LinkHandler, LinkStyle, MarkdownLabel, Token};
+use egui::{vec2, Context, Id, RawInput, Rect, UiBuilder, Vec2};
+use egui_markdown::{heal, parse, ImageLoad, LinkHandler, MarkdownLabel, Token};
 use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
 // The tests use the handler and the embedded image of the example, but not each method of the handler.
@@ -259,42 +258,6 @@ fn wait_for_the_embedded_image(ctx: &Context) {
   panic!("the embedded image did not load");
 }
 
-/// The handler of the example, without its inline widgets, so that a status badge shows as the text of the
-/// badge. A label that culls gets the height of an inline widget wrong, which
-/// `known_bug_a_culled_label_leaves_out_the_height_of_an_inline_widget` pins, so the streaming test compares
-/// heights with this handler. Remove it once that test fails.
-struct NoInlineWidgets(handler::Handler);
-
-impl LinkHandler for NoInlineWidgets {
-  fn link_style(&self, href: &str) -> Option<LinkStyle> {
-    self.0.link_style(href)
-  }
-
-  fn hover_text(&self, href: &str) -> Option<String> {
-    self.0.hover_text(href)
-  }
-
-  fn layout_link(&self, ui: &Ui, text: &str, href: &str, job: &mut LayoutJob, font: &FontId, color: Color32) -> bool {
-    self.0.layout_link(ui, text, href, job, font, color)
-  }
-
-  fn is_block_widget(&self, href: &str) -> bool {
-    self.0.is_block_widget(href)
-  }
-
-  fn block_widget(&self, ui: &mut Ui, text: &str, href: &str) -> Option<egui::Response> {
-    self.0.block_widget(ui, text, href)
-  }
-
-  fn load_image(&self, url: &str) -> ImageLoad {
-    self.0.load_image(url)
-  }
-
-  fn id(&self) -> u64 {
-    1000 + self.0.id()
-  }
-}
-
 /// Render the prefixes of the document in order, as a label sees a reply arrive. At each rendered prefix, with
 /// `heal(true)`:
 ///
@@ -308,8 +271,8 @@ impl LinkHandler for NoInlineWidgets {
 /// `src/parser.rs` and `the_heal_of_each_prefix_has_the_code_blocks_of_the_prefix` check the heal and the parse
 /// of the prefixes.
 ///
-/// The label has the handler of the example without its inline widgets, [`NoInlineWidgets`]. The embedded image
-/// has loaded before the first frame, as [`context`] says.
+/// The label has the handler of the example, with its inline widgets. The embedded image has loaded before the
+/// first frame, as [`context`] says.
 ///
 /// The test does not depend on the features, so it runs only in the test run with the `images` feature, as the
 /// CI does, and `./check.sh`.
@@ -319,7 +282,7 @@ fn every_prefix_of_the_showcase_streams() {
   const STRIDE: usize = 32;
   const FRESH_STRIDE: usize = 400;
 
-  let handler = NoInlineWidgets(handler::Handler::new(ImageLoad::Load, ImageLoad::Text));
+  let handler = handler::Handler::new(ImageLoad::Load, ImageLoad::Text);
   let ctx = context();
   let screen = vec2(480.0, 800.0);
   let ends: Vec<usize> = SHOWCASE.char_indices().map(|(at, _)| at).skip(1).chain([SHOWCASE.len()]).collect();
@@ -398,20 +361,14 @@ fn culled_height(ctx: &Context, id: &str, handler: &dyn LinkHandler) -> f32 {
   shown_height(ctx, id, handler, 800.0)
 }
 
-/// A known bug: a label that culls the text below the screen measures that text with a size that leaves out the
-/// space after an inline widget, such as a status badge of section 21. The label paints each inline widget in
-/// `ui.push_id`, whose scope allocates an empty rect after the text and so adds the item spacing, but the cached
-/// size of the text is the size of its galley. So `show` allocates less height than a label that culls nothing,
-/// 10076 points instead of 10088 for the whole showcase, and once the label has culled, `calculate_size` measures
-/// the same wrong height. Without the inline widgets, the heights agree.
+/// A label that culls the text below the screen has the height of a label that culls nothing, and once it has
+/// culled, `calculate_size` measures that height too. The cached size of a range of text is the size of its galley,
+/// so painting an inline widget, such as a status badge of section 21, must not allocate space after the galley.
 ///
 /// The handler shows each image as text, so that the culled label, which does not load the images below the
 /// screen, has the images of the label that culls nothing.
-///
-/// The test pins the bug. Once it fails, remove [`NoInlineWidgets`] from `every_prefix_of_the_showcase_streams`,
-/// and turn this test into a check that the heights agree.
 #[test]
-fn known_bug_a_culled_label_leaves_out_the_height_of_an_inline_widget() {
+fn a_culled_label_has_the_height_of_an_inline_widget() {
   let ctx = context();
   let handler = handler::Handler::new(ImageLoad::Text, ImageLoad::Text);
   let measured = measured_height(&ctx, "label", &handler);
@@ -419,18 +376,11 @@ fn known_bug_a_culled_label_leaves_out_the_height_of_an_inline_widget() {
   let culled = culled_height(&ctx, "label", &handler);
   let measured_after = measured_height(&ctx, "label", &handler);
   assert!((measured - unculled).abs() <= 0.5, "calculate_size measures {measured}, and show {unculled}");
-  assert!(culled < unculled - 0.5, "the bug is fixed: a culled label is {culled} high, and {unculled} unculled");
+  assert!((culled - unculled).abs() <= 0.5, "a culled label is {culled} high, and {unculled} unculled");
   assert!(
-    measured_after < measured - 0.5,
-    "the bug is fixed: after a culled frame, calculate_size measures {measured_after} instead of {measured}"
+    (measured_after - measured).abs() <= 0.5,
+    "after a culled frame, calculate_size measures {measured_after} instead of {measured}"
   );
-
-  let handler = NoInlineWidgets(handler);
-  let unculled = shown_height(&ctx, "no widgets, unculled", &handler, 100_000.0);
-  let culled = culled_height(&ctx, "no widgets", &handler);
-  let measured_after = measured_height(&ctx, "no widgets", &handler);
-  assert!((culled - unculled).abs() <= 0.5, "without inline widgets, a culled label is {culled} high, and {unculled}");
-  assert!((measured_after - unculled).abs() <= 0.5, "without inline widgets, calculate_size measures {measured_after}");
 }
 
 /// A name for a snapshot file: the title in lowercase, with `_` between its words.

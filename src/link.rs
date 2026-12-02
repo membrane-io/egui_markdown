@@ -64,8 +64,8 @@ use std::ops::Range;
 ///   the handler. The label calls [`Self::is_block_widget`], [`Self::inline_widget_size`] and
 ///   [`Self::layout_link`] once for the link, with its whole text, `bold text`, and a click reaches
 ///   [`Self::click`] with that text. The `font` of [`Self::inline_widget_size`] and [`Self::layout_link`] is the
-///   font of the text around the link, with the bold and the italic that cover all the text of the link, as in
-///   `[**bold text**](url)`. Inline code and strikethrough in the link never reach the handler, so
+///   font of the text around the link, in bold when bold covers all the text of the link, as in `[**bold text**](url)`,
+///   and the app registers a bold font. Inline code and strikethrough in the link never reach the handler, so
 ///   ``[`code`](url)`` gets the font of the text around it. When the handler takes the link over, the label shows
 ///   the sections of the handler, without the formatting of the runs. Else each run shows in its own style.
 /// - **Cache**: the label caches its layout. [`Self::id`] is part of the cache key. A handler that changes how
@@ -134,7 +134,8 @@ pub trait LinkHandler {
   ///
   /// The label calls this method after it places the galley, once for each link, with the whole text of the link,
   /// also when the text has formatting. `rows` holds one [`InlineWidgetRow`] for each row that the space covers,
-  /// from top to bottom. `font` is the font that [`Self::layout_link`] received for the link.
+  /// from top to bottom. `font` is the font that [`Self::layout_link`] received for the link. `ui` is a child that allocates no
+  /// space in the label, so a widget larger than its rows paints over the text around it instead of moving it.
   fn paint_inline_widget(&self, _ui: &mut Ui, _text: &str, _href: &str, _font: &FontId, _rows: &[InlineWidgetRow]) {}
 
   /// Return `true` to show the link as a widget with rows of its own, which [`Self::block_widget`] renders.
