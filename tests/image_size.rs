@@ -263,17 +263,24 @@ fn a_wide_svg_without_a_size_rasterizes_at_the_size_that_it_shows_at() {
 }
 
 /// An SVG that shows taller than a texture can be rasterizes at a smaller size with the same aspect ratio, and still
-/// shows at its natural size.
+/// shows at its natural size. In a `Ui` of infinite width, the loader is not asked for a texture larger than a
+/// texture can be, which egui does not allow.
 #[cfg(feature = "svg")]
 #[test]
 fn a_tall_svg_without_a_size_rasterizes_within_the_largest_texture() {
-  let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="600" height="20000"/>"#;
+  let tall = r#"<svg xmlns="http://www.w3.org/2000/svg" width="600" height="20000"/>"#;
+  let large = r#"<svg xmlns="http://www.w3.org/2000/svg" width="5000" height="5000"/>"#;
+  let svgs = [
+    (tall, Place::Screen, vec2(600.0, 20000.0)),
+    (tall, Place::ScrollArea(50.0), vec2(600.0, 20000.0)),
+    (large, Place::Width(f32::INFINITY), vec2(5000.0, 5000.0)),
+  ];
   let max_side = Context::default().input(|i| i.max_texture_side) as f32;
-  for place in [Place::Screen, Place::ScrollArea(50.0)] {
-    for texture in svg_textures(svg, 2.0, place, vec2(600.0, 20000.0)) {
-      assert!(texture.max_elem() <= max_side, "in {place:?}: {texture:?}, larger than {max_side}");
+  for (svg, place, shown) in svgs {
+    for texture in svg_textures(svg, 2.0, place, shown) {
+      assert!(texture.max_elem() <= max_side, "{svg:?} in {place:?}: {texture:?}, larger than {max_side}");
       let aspect_ratio = texture.x / texture.y;
-      assert!((aspect_ratio - 0.03).abs() < 0.001, "in {place:?}: {texture:?}");
+      assert!((aspect_ratio - shown.x / shown.y).abs() < 0.001, "{svg:?} in {place:?}: {texture:?}");
     }
   }
 }
