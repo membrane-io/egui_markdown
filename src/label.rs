@@ -259,8 +259,12 @@ fn hash_code_block_context(
   hasher.finish()
 }
 
+/// The images of a block that load, with a size that changes when they do: the URL of each, and the max width that
+/// [`crate::image::image_size`] measured it at.
+type LoadingImages = Arc<[(String, f32)]>;
+
 /// The measured size of a block, and the keys it is valid for.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct BlockSize {
   /// The parse generation and the frame key when the block was last measured or culled. While
   /// [`Revision::unchanged`] holds, the block is the same, and the label skips `block_hash`.
@@ -275,6 +279,15 @@ struct BlockSize {
   /// can be narrower than the available width.
   block_width: f32,
   height: f32,
+  /// The images of the block that were loading when it was measured, if any. The size holds until one of them
+  /// stops loading.
+  loading: Option<LoadingImages>,
+}
+
+impl BlockSize {
+  fn size(&self) -> Vec2 {
+    Vec2::new(self.block_width, self.height)
+  }
 }
 
 /// The cached size of the block at token `index`, when it is still valid at the available `width`.
@@ -285,7 +298,7 @@ fn cached_block_size(
   index: usize,
   width: f32,
   block_hash: impl FnOnce() -> u64,
-) -> Option<Vec2> {
+) -> Option<BlockSize> {
   let cached = ui.data(|d| d.get_temp::<BlockSize>(block_sz_id))?;
   let valid = cached.width == width
     && (revision.unchanged(cached.generation, cached.frame_key, index + 1)
@@ -294,9 +307,9 @@ fn cached_block_size(
     return None;
   }
   if cached.generation != revision.generation {
-    ui.data_mut(|d| d.insert_temp(block_sz_id, BlockSize { generation: revision.generation, ..cached }));
+    ui.data_mut(|d| d.insert_temp(block_sz_id, BlockSize { generation: revision.generation, ..cached.clone() }));
   }
-  Some(Vec2::new(cached.block_width, cached.height))
+  Some(cached)
 }
 
 /// Allocate the space of a block outside the view, from its cached size, and return `true`. Return `false`
@@ -305,6 +318,10 @@ fn cached_block_size(
 /// than the available width keeps its width, so that a label that hugs its content, and `calculate_size`, which
 /// culls each block that it knows, measure it as `show` shows it. The block is in the view when the space across
 /// the available width is.
+///
+/// A block with an image that loads keeps the size that it has while the image loads. The label asks for each such
+/// image on each frame, as a layout would, and lays out the block once one of them has loaded or failed, so that
+/// the image takes its size also outside the view.
 fn try_cull_block(
   ui: &mut Ui,
   out: &mut Rendered,
@@ -313,20 +330,27 @@ fn try_cull_block(
   index: usize,
   block_hash: impl FnOnce() -> u64,
 ) -> bool {
-  let Some(size) = cached_block_size(ui, block_sz_id, revision, index, ui.available_width(), block_hash) else {
+  let Some(cached) = cached_block_size(ui, block_sz_id, revision, index, ui.available_width(), block_hash) else {
     return false;
   };
+  let size = cached.size();
   // The test for the view takes the whole available width. A block narrower than that, such as an image, can be out
   // of a view that scrolls sideways while the space after it is in the view.
   let est_rect = Rect::from_min_size(ui.available_rect_before_wrap().min, Vec2::new(ui.available_width(), size.y));
   if ui.is_rect_visible(est_rect) {
     return false;
   }
+  let loading = cached.loading.as_deref().unwrap_or_default();
+  if loading.iter().any(|(url, max_width)| !crate::image::loads(ui, url, *max_width)) {
+    return false;
+  }
   out.add(ui.allocate_space(size).1);
   true
 }
 
-/// Cache the size of the block at token `index`, which starts at `before` and shows in `rect`.
+/// Cache the size of the block at token `index`, which starts at `before` and shows in `rect`, with the images of
+/// the block that load.
+#[allow(clippy::too_many_arguments)]
 fn cache_block_size(
   ui: &mut Ui,
   block_sz_id: Id,
@@ -335,6 +359,7 @@ fn cache_block_size(
   block_hash: impl FnOnce() -> u64,
   before: Pos2,
   rect: Rect,
+  loading: Vec<(String, f32)>,
 ) {
   let height = ui.min_rect().bottom() - before.y;
   // This assumes a left-aligned Ui. In a Ui that centers its content or aligns it to the right, the width runs
@@ -349,19 +374,10 @@ fn cache_block_size(
   };
   let frame_key = revision.frame_key;
   let width = ui.available_width();
-  ui.data_mut(|d| {
-    d.insert_temp(
-      block_sz_id,
-      BlockSize { generation: revision.generation, frame_key, block_hash, width, block_width, height },
-    )
-  });
-}
-
-/// Drop the cached size of a block whose size can still change, such as a block with an image that loads, so that
-/// the label does not cull it. The label shows the block on each frame, and the image takes its size when it
-/// loads, also outside the view. The block is culled again once its size holds.
-fn forget_block_size(ui: &mut Ui, block_sz_id: Id) {
-  ui.data_mut(|d| d.remove::<BlockSize>(block_sz_id));
+  let loading = (!loading.is_empty()).then(|| LoadingImages::from(loading));
+  let generation = revision.generation;
+  let block = BlockSize { generation, frame_key, block_hash, width, block_width, height, loading };
+  ui.data_mut(|d| d.insert_temp(block_sz_id, block));
 }
 
 /// What the layout does with a token that is wider than the available width.
@@ -753,8 +769,8 @@ impl<'a> MarkdownLabel<'a> {
   /// right or justifies it, an image or a table narrower than the available width can measure wider than it
   /// shows, up to the available width.
   ///
-  /// The measure culls each block whose size it knows. A block with an image that loads has no known size, so
-  /// the measure, like `show`, takes the size of the image when it loads, also without a `show`.
+  /// The measure culls each block whose size it knows. A block with an image that loads keeps its size only until
+  /// the image loads, so the measure, like `show`, takes the size of the image when it loads, also without a `show`.
   pub fn calculate_size(&self, ui: &mut Ui) -> Vec2 {
     let measure_id = self.id.with("calculate_size");
     let mut out = Rendered::new();
@@ -991,7 +1007,7 @@ impl<'a> MarkdownLabel<'a> {
             continue;
           }
           let before = ui.available_rect_before_wrap().min;
-          let (rect, link_clicked, image_loading) = table::show_table(
+          let (rect, link_clicked, loading) = table::show_table(
             ui,
             self.id.with(("table", i)),
             data,
@@ -1003,11 +1019,8 @@ impl<'a> MarkdownLabel<'a> {
           );
           out.add(rect);
           out.link_clicked |= link_clicked;
-          if image_loading {
-            forget_block_size(ui, block_sz_id);
-          } else {
-            cache_block_size(ui, block_sz_id, revision, i, || hash_block(&tokens[i], style, font), before, rect);
-          }
+          let hash = || hash_block(&tokens[i], style, font);
+          cache_block_size(ui, block_sz_id, revision, i, hash, before, rect, loading);
           i += 1;
           text_start = i;
           after_block(&mut i, &mut text_start, end, ui);
@@ -1053,7 +1066,8 @@ impl<'a> MarkdownLabel<'a> {
             show(ui)
           };
           out.add(rect);
-          cache_block_size(ui, block_sz_id, revision, i, || hash_block(&tokens[i], style, font), before, rect);
+          let hash = || hash_block(&tokens[i], style, font);
+          cache_block_size(ui, block_sz_id, revision, i, hash, before, rect, Vec::new());
           i += 1;
           text_start = i;
           after_block(&mut i, &mut text_start, end, ui);
@@ -1071,14 +1085,16 @@ impl<'a> MarkdownLabel<'a> {
           }
           let before = ui.available_rect_before_wrap().min;
           let load = crate::image::image_load(self.link_handler, url);
-          let mut loading = false;
+          let mut loading = Vec::new();
           let rect = if load == ImageLoad::Load {
             // An image without a size shows at the size of its texture, as in a browser, and a smaller square while it
             // loads. An image that fails to load shows its alt text.
             let max_width = ui.available_width();
             let image = if width.is_some() || height.is_some() || !crate::image::failed_to_load(ui, url, max_width) {
-              let size;
-              (size, loading) = crate::image::image_size(ui, url, *width, *height, max_width);
+              let (size, image_loads) = crate::image::image_size(ui, url, *width, *height, max_width);
+              if image_loads {
+                loading.push((url.to_string(), max_width));
+              }
               crate::image::sized_image(ui, url, alt, size)
             } else {
               crate::image::failed_image(ui, url, alt, max_width)
@@ -1103,11 +1119,8 @@ impl<'a> MarkdownLabel<'a> {
             self.image_link(ui, out, font, alt, url, title.as_deref(), link.as_deref())
           };
           out.add(rect);
-          if loading {
-            forget_block_size(ui, block_sz_id);
-          } else {
-            cache_block_size(ui, block_sz_id, revision, i, || hash_block(&tokens[i], style, font), before, rect);
-          }
+          let hash = || hash_block(&tokens[i], style, font);
+          cache_block_size(ui, block_sz_id, revision, i, hash, before, rect, loading);
           i += 1;
           text_start = i;
           after_block(&mut i, &mut text_start, end, ui);
@@ -1748,9 +1761,10 @@ fn paint_inline_widgets(
     if rows.is_empty() {
       continue;
     }
-    ui.push_id(token_index, |ui| {
-      handler.paint_inline_widget(ui, text, href, font, &rows);
-    });
+    // A child that does not allocate: the widget paints over the galley, and the cached size of a range that the
+    // label culls is the size of the galley. `ui.push_id` would allocate an empty rect, and its item spacing.
+    let mut child = ui.new_child(UiBuilder::new().id_salt(token_index));
+    handler.paint_inline_widget(&mut child, text, href, font, &rows);
   }
 }
 
@@ -2041,27 +2055,49 @@ mod tests {
     egui::__run_test_ui(|ui| {
       let id = Id::NULL.with("block");
       let revision = |generation, kept_from| Revision { generation, kept_from, frame_key: 7 };
-      let block =
-        BlockSize { generation: 1, frame_key: 7, block_hash: 10, width: 300.0, block_width: 120.0, height: 42.0 };
+      let block = BlockSize {
+        generation: 1,
+        frame_key: 7,
+        block_hash: 10,
+        width: 300.0,
+        block_width: 120.0,
+        height: 42.0,
+        loading: None,
+      };
       ui.data_mut(|d| d.insert_temp(id, block));
       let no_hash = || panic!("the revision vouches for the block");
 
       assert_eq!(
-        cached_block_size(ui, id, revision(1, None), 5, 300.0, no_hash),
+        cached_block_size(ui, id, revision(1, None), 5, 300.0, no_hash).map(|block| block.size()),
         Some(Vec2::new(120.0, 42.0)),
         "nothing was parsed"
       );
       // Parse 2 kept the first 20 tokens of parse 1, and the block is token 5.
       assert_eq!(
-        cached_block_size(ui, id, revision(2, Some((1, 20))), 5, 300.0, no_hash),
+        cached_block_size(ui, id, revision(2, Some((1, 20))), 5, 300.0, no_hash).map(|block| block.size()),
         Some(Vec2::new(120.0, 42.0))
       );
       // Parse 3 kept only 3 tokens, so the label hashes the block, which did not change.
-      assert_eq!(cached_block_size(ui, id, revision(3, Some((2, 3))), 5, 300.0, || 10), Some(Vec2::new(120.0, 42.0)));
-      assert_eq!(cached_block_size(ui, id, revision(4, None), 5, 300.0, || 11), None, "the block changed");
+      assert_eq!(
+        cached_block_size(ui, id, revision(3, Some((2, 3))), 5, 300.0, || 10).map(|block| block.size()),
+        Some(Vec2::new(120.0, 42.0))
+      );
+      assert_eq!(
+        cached_block_size(ui, id, revision(4, None), 5, 300.0, || 11).map(|block| block.size()),
+        None,
+        "the block changed"
+      );
       let other_style = Revision { frame_key: 8, ..revision(3, None) };
-      assert_eq!(cached_block_size(ui, id, other_style, 5, 300.0, || 10), None, "the style changed");
-      assert_eq!(cached_block_size(ui, id, revision(3, None), 5, 600.0, || 10), None, "the width changed");
+      assert_eq!(
+        cached_block_size(ui, id, other_style, 5, 300.0, || 10).map(|block| block.size()),
+        None,
+        "the style changed"
+      );
+      assert_eq!(
+        cached_block_size(ui, id, revision(3, None), 5, 600.0, || 10).map(|block| block.size()),
+        None,
+        "the width changed"
+      );
       checked = true;
     });
     assert!(checked);
