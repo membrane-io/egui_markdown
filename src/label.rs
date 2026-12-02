@@ -969,7 +969,7 @@ impl<'a> MarkdownLabel<'a> {
     // After a block, skip the newlines that follow it. Add block spacing only when content follows, as
     // `before_block` does, so that a block at the end leaves no space below it.
     let after_block = |i: &mut usize, text_start: &mut usize, end: usize, ui: &mut Ui| {
-      while *text_start < end && matches!(tokens[*text_start], Token::Newline) {
+      while *text_start < end && is_blank(&tokens[*text_start]) {
         *text_start += 1;
         *i += 1;
       }
@@ -981,7 +981,7 @@ impl<'a> MarkdownLabel<'a> {
     while i < end {
       match &tokens[i] {
         Token::Table(data) => {
-          let had_content = text_start < i;
+          let had_content = has_content(&tokens[text_start..i]);
           self.flush_text_range(ui, tokens, font, color, text_start, i, style, revision, out);
           before_block(had_content, ui);
           let block_sz_id = self.id.with(("block_sz", i));
@@ -1015,7 +1015,7 @@ impl<'a> MarkdownLabel<'a> {
         }
         Token::CodeBlock { text, language } if self.scroll_code_blocks => {
           let (indent, markers, text_end) = item_block(ui, tokens, text_start, i, font, style);
-          let had_content = text_start < text_end;
+          let had_content = has_content(&tokens[text_start..text_end]);
           self.flush_text_range(ui, tokens, font, color, text_start, text_end, style, revision, out);
           before_block(had_content, ui);
           let block_sz_id = self.id.with(("block_sz", i));
@@ -1062,7 +1062,7 @@ impl<'a> MarkdownLabel<'a> {
           after_block(&mut i, &mut text_start, end, ui);
         }
         Token::Image { alt, url, title, width, height, link } => {
-          let had_content = text_start < i;
+          let had_content = has_content(&tokens[text_start..i]);
           self.flush_text_range(ui, tokens, font, color, text_start, i, style, revision, out);
           before_block(had_content, ui);
           let block_sz_id = self.id.with(("block_sz", i));
@@ -1116,7 +1116,7 @@ impl<'a> MarkdownLabel<'a> {
           after_block(&mut i, &mut text_start, end, ui);
         }
         Token::Link { href, .. } if self.link_handler.is_some_and(|h| h.is_block_widget(href)) => {
-          let had_content = text_start < i;
+          let had_content = has_content(&tokens[text_start..i]);
           self.flush_text_range(ui, tokens, font, color, text_start, i, style, revision, out);
           before_block(had_content, ui);
           // One widget for the whole link, with the text of all its runs.
@@ -1131,7 +1131,7 @@ impl<'a> MarkdownLabel<'a> {
         }
         Token::BlockquoteStart => {
           let (item_indent, markers, text_end) = item_block(ui, tokens, text_start, i, font, style);
-          let had_content = text_start < text_end;
+          let had_content = has_content(&tokens[text_start..text_end]);
           self.flush_text_range(ui, tokens, font, color, text_start, text_end, style, revision, out);
           before_block(had_content, ui);
           if let Some(markers) = markers {
@@ -1294,8 +1294,8 @@ impl<'a> MarkdownLabel<'a> {
     if start >= end {
       return;
     }
-    // A range of newlines and quote markers has no text.
-    if tokens[start..end].iter().all(|t| matches!(t, Token::Newline | Token::BlockquoteStart | Token::BlockquoteEnd)) {
+    // A range of newlines, empty texts and quote markers has no text.
+    if tokens[start..end].iter().all(|t| is_blank(t) || matches!(t, Token::BlockquoteStart | Token::BlockquoteEnd)) {
       return;
     }
 
@@ -1656,6 +1656,22 @@ impl<'a> MarkdownLabel<'a> {
     crate::layout::open_link(ui, response, self.link_handler, &text, href);
     true
   }
+}
+
+/// Whether `token` adds nothing to the text: a newline, or the empty text that the parser puts between two links
+/// next to each other.
+fn is_blank(token: &Token<'_>) -> bool {
+  match token {
+    Token::Newline => true,
+    Token::Text { text, .. } => text.is_empty(),
+    _ => false,
+  }
+}
+
+/// Whether `tokens`, the text before a block, show anything, so that the block has the space between two blocks
+/// above it.
+fn has_content(tokens: &[Token<'_>]) -> bool {
+  !tokens.iter().all(is_blank)
 }
 
 /// Where the block `tokens[block]`, a code block or a quote after the text that starts at `text_start`, goes in a

@@ -164,3 +164,35 @@ fn the_placeholder_of_an_inline_widget_has_no_decoration_from_the_link() {
     assert_eq!(format.background, Color32::TRANSPARENT, "{md:?}: the background of the placeholder");
   }
 }
+
+/// The height of a label of `md` with the recorder.
+fn height(md: &str) -> f32 {
+  let ctx = Context::default();
+  let recorder = Recorder::default();
+  let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 800.0));
+  let mut height = 0.0;
+  let mut output = ctx.run_ui(RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+    let top = ui.min_rect().top();
+    MarkdownLabel::new(Id::NULL.with("height"), md).link_handler(&recorder).show(ui);
+    height = ui.min_rect().bottom() - top;
+  });
+  output.textures_delta.clear();
+  height
+}
+
+/// Two block widgets next to each other have the space between two blocks, and not more: the empty text that keeps
+/// the two links apart is not content.
+#[test]
+fn two_block_widgets_next_to_each_other_have_the_space_between_blocks() {
+  for (touching, apart) in [
+    ("[a](block:x)[b](block:x)", "[a](block:x)\n\n[b](block:x)"),
+    ("[**a**](block:x)[*b*](block:x)", "[**a**](block:x)\n\n[*b*](block:x)"),
+    ("text [**a** b](block:x)[c](block:x) end", "text [**a** b](block:x)\n\n[c](block:x) end"),
+  ] {
+    let (touching_height, apart_height) = (height(touching), height(apart));
+    assert!(
+      (touching_height - apart_height).abs() < 0.5,
+      "{touching:?} is {touching_height} high, and {apart:?} {apart_height}"
+    );
+  }
+}
