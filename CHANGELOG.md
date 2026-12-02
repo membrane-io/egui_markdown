@@ -32,6 +32,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   instead of stopping at once. ([#58])
 - An image without a size no longer stretches to fill the available width. It shows at its natural size, as in
   a browser, and shrinks only to the available width. ([#59])
+- A streamed reply with a footnote, a link reference definition, or a line that starts with `<` no longer makes
+  each later frame parse the whole text. The incremental parse now starts again after an HTML block once the
+  block ends, and after a definition once no later text uses its label. On a reply of 16 KB with a footnote near its start,
+  a frame took 154 µs on average to heal and parse, and now takes 5 µs, as without the footnote. ([#NN])
 
 ### Fixed
 

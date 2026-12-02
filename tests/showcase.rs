@@ -6,7 +6,7 @@
 //! has the procedure.
 //!
 //! The parse of each prefix is in `an_incremental_parse_matches_a_full_parse_at_every_prefix` in
-//! `src/parser.rs`, which streams each document of `examples/markdown`, and this one up to its section on links.
+//! `src/parser.rs`, which streams each document of `examples/markdown`, this one too.
 //!
 //! `the_heal_of_each_prefix_has_the_code_blocks_of_the_prefix` checks that heal keeps the code blocks of each
 //! prefix, with their text and the lists around them.
