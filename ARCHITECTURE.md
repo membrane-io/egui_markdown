@@ -59,7 +59,8 @@ the source too.
 The **frame key** (`frame_key`) holds every input of a layout that is not a token: the style, the code font
 size, `LinkHandler::id`, the font, the text color, the egui visuals that `build_layout` reads (dark mode, the
 hyperlink color, the strong text color, `Visuals::code`), the egui sizes that it reads (`Spacing::icon_width`
-and the size of `TextStyle::Body`, for the slot of a task list box), the identity of the code theme, and the
+and the size of `TextStyle::Body`, for the slot of a task list box, and the y of `Spacing::item_spacing`, for the
+blank row next to a code block), the identity of the code theme, and the
 fonts epoch. It costs the same on each frame, whatever the length of the document.
 
 **Scrolling code blocks.** The source, the job and the galley of a `StreamingCodeCache` are each in an
@@ -86,8 +87,8 @@ lays out a small probe job once per pass, and gives a new epoch when egui return
   depends on it.
 - **Each value that `build_layout` reads from `ui` is in the frame key.** A value that is not in it gives a
   stale layout when the value changes. The `a_label_follows_*` tests in `tests/cache.rs` check the font, the
-  visuals, the fonts and the code theme, and `a_task_list_follows_the_icon_width_and_the_body_size` checks the
-  egui sizes. They cannot check a value that a change adds.
+  visuals, the fonts and the code theme, and `a_task_list_follows_the_icon_width_and_the_body_size` and
+  `a_code_block_follows_the_item_spacing` check the egui sizes. They cannot check a value that a change adds.
 - **`max_rows` is in `hash_text`.** A change of `max_lines` or of `truncate` lays out the document again.
   The segmented path ignores `max_rows`. `a_label_follows_a_change_of_max_lines` checks this.
 - **`build_layout` sets `max_rows` to `usize::MAX - 1` when there is no row limit.** A finite row count
