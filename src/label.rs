@@ -336,6 +336,10 @@ fn cache_block_size(
   rect: Rect,
 ) {
   let height = ui.min_rect().bottom() - before.y;
+  // This assumes a left-aligned Ui. In a Ui that centers its content or aligns it to the right, the width runs
+  // from the left edge of the available space to the right edge of the block, which is wider than the block, and a
+  // justified Ui stretches the space that a culled block allocates to the available width. Then a block can
+  // measure wider than it shows, up to the available width, as it did when a culled block took the available width.
   let block_width = (rect.right() - before.x).max(0.0);
   let cached = ui.data(|d| d.get_temp::<BlockSize>(block_sz_id));
   let block_hash = match cached {
@@ -710,6 +714,14 @@ impl<'a> MarkdownLabel<'a> {
   /// little. The width is the width of the content, as with [`Self::hug_content`], so a caller can size a
   /// button or a chip to the text. A scrolling code block fills the available width, so a document with
   /// one measures that wide.
+  ///
+  /// The width is exact in a left-aligned [`Ui`]. In a `Ui` that centers its content, aligns it to the
+  /// right or justifies it, an image or a table narrower than the available width can measure wider than it
+  /// shows, up to the available width.
+  ///
+  /// The measure culls each block whose size it knows, so it does not see an image that loads after the
+  /// label first showed it. With a `show` on each frame, the measure takes the size of the loaded image a
+  /// frame after `show` shows it. Without a `show`, it keeps the size of the image while it loaded.
   pub fn calculate_size(&self, ui: &mut Ui) -> Vec2 {
     let measure_id = self.id.with("calculate_size");
     let mut out = Rendered::new();
