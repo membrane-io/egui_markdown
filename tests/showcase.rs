@@ -5,8 +5,8 @@
 //! Update the snapshots with `UPDATE_SNAPSHOTS=1 cargo test --features images --test showcase`. CONTRIBUTING.md
 //! has the procedure.
 //!
-//! The parse of each prefix is in `an_incremental_parse_matches_a_full_parse_at_every_prefix` in
-//! `src/parser.rs`, which streams each document of `examples/markdown`, this one too.
+//! The parse of the prefixes is in `the_showcase_streams_as_a_full_parse` in `src/parser.rs`, which streams this
+//! document to each character that can start, end or change a block or a label.
 //!
 //! `the_heal_of_each_prefix_has_the_code_blocks_of_the_prefix` checks that heal keeps the code blocks of each
 //! prefix, with their text and the lists around them.
@@ -264,9 +264,8 @@ impl LinkHandler for NoInlineWidgets {
 ///   height of the label that streamed to it.
 ///
 /// Rendering each prefix is slow, so the test renders each prefix that ends a line, every `STRIDE`th prefix, and
-/// the prefixes of the fresh labels. `an_incremental_parse_matches_a_full_parse_at_every_prefix` in
-/// `src/parser.rs` and `the_heal_of_each_prefix_has_the_code_blocks_of_the_prefix` check the heal and the parse
-/// of the prefixes.
+/// the prefixes of the fresh labels. `the_showcase_streams_as_a_full_parse` in `src/parser.rs` and
+/// `the_heal_of_each_prefix_has_the_code_blocks_of_the_prefix` check the heal and the parse of the prefixes.
 ///
 /// The label has the handler of the example without its inline widgets, [`NoInlineWidgets`]. The embedded image
 /// has loaded before the first frame, as [`context`] says.

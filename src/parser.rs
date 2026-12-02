@@ -3245,20 +3245,39 @@ End [![z ![n](u7) w](u5)](t5).
   /// Stream each document one character at a time, as a label sees a reply arrive. At every prefix the
   /// incremental heal and parse must give what a full heal and parse give.
   ///
-  /// Most frames of the showcase, which has link reference definitions, footnotes and HTML blocks, keep tokens.
+  /// The showcase is long, and a full parse at each of its prefixes makes the test slow, so the test streams it
+  /// only with the `images` feature, as the showcase tests run, and in [`the_showcase_streams_as_a_full_parse`].
   #[test]
   fn an_incremental_parse_matches_a_full_parse_at_every_prefix() {
     let mut resumed = 0;
-    for doc in stream_documents() {
+    for doc in stream_documents().iter().filter(|doc| *doc != SHOWCASE) {
       let ends: Vec<usize> = doc.char_indices().map(|(at, _)| at).skip(1).chain([doc.len()]).collect();
-      let stream = stream_and_compare(&doc, &ends);
-      resumed += stream.resumed;
-      if doc == SHOWCASE {
-        let (kept, frames) = (stream.kept, stream.frames);
-        assert!(kept * 10 >= frames * 9, "{kept} of {frames} frames of the showcase kept tokens");
-      }
+      resumed += stream_and_compare(doc, &ends).resumed;
     }
     assert!(resumed > 1000, "the incremental path ran only {resumed} times");
+  }
+
+  /// Stream the showcase, as [`an_incremental_parse_matches_a_full_parse_at_every_prefix`] streams each other
+  /// document, at each prefix that ends with a character that can start, end or change a block or a label: a
+  /// newline, a marker of a fence, a quote, a list, emphasis or a table, and a bracket or `<`. Most frames of the
+  /// showcase, which has link reference definitions, footnotes and HTML blocks, keep tokens.
+  ///
+  /// The test does not depend on the features, so it runs only in the test run with the `images` feature, as the
+  /// CI does, and `./check.sh`.
+  #[test]
+  #[cfg_attr(not(feature = "images"), ignore = "slow and the same with each feature, so it runs with `images`")]
+  fn the_showcase_streams_as_a_full_parse() {
+    let structural = ['\n', '`', '~', '<', '[', ']', '>', '*', '_', '|', '-'];
+    let mut ends: Vec<usize> = SHOWCASE
+      .char_indices()
+      .filter(|&(_, c)| structural.contains(&c))
+      .map(|(at, c)| at + c.len_utf8())
+      .chain([SHOWCASE.len()])
+      .collect();
+    ends.dedup();
+    let stream = stream_and_compare(SHOWCASE, &ends);
+    let (kept, frames) = (stream.kept, stream.frames);
+    assert!(kept * 10 >= frames * 9, "{kept} of {frames} frames of the showcase kept tokens");
   }
 
   /// How a document streamed in [`stream_and_compare`].

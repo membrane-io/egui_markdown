@@ -130,8 +130,10 @@ markers (`-` can be a list item or a setext underline), a run of inline markers 
 `****`), the URL of an open link, and an incomplete table line.
 
 `an_incremental_parse_matches_a_full_parse_at_every_prefix` (`src/parser.rs`) streams the example documents,
-the streaming fixtures and a document of edge cases one character at a time, with heal on and off. It
-compares each prefix with a full heal and parse.
+the streaming fixtures and documents of edge cases one character at a time, with heal on and off. It
+compares each prefix with a full heal and parse. The showcase is long, so `the_showcase_streams_as_a_full_parse`
+streams it only to each newline, bracket, `<` and block or emphasis marker, and only with the `images`
+feature, as the other slow showcase tests run.
 
 ## Benchmarks
 
