@@ -21,7 +21,7 @@ use crate::layout::{
 };
 #[cfg(feature = "syntax_highlighting")]
 use crate::layout::{scrolling_code_galley, StreamingCodeCache};
-use crate::link::{InlineWidgetRow, LinkHandler};
+use crate::link::{ImageLoad, InlineWidgetRow, LinkHandler};
 use crate::paint;
 use crate::parser;
 use crate::style::MarkdownStyle;
@@ -996,7 +996,6 @@ impl<'a> MarkdownLabel<'a> {
           text_start = i;
           after_block(&mut i, &mut text_start, end, ui);
         }
-        #[cfg(feature = "images")]
         Token::Image { alt, url, title, width, height, link } => {
           let had_content = text_start < i;
           self.flush_text_range(ui, tokens, font, color, text_start, i, style, revision, out);
@@ -1009,61 +1008,32 @@ impl<'a> MarkdownLabel<'a> {
             continue;
           }
           let before_y = ui.available_rect_before_wrap().min.y;
-          let image = if width.is_some() || height.is_some() {
-            let size = crate::image::image_size(ui, url, *width, *height, ui.available_width());
-            crate::image::sized_image(url, alt, size)
-          } else {
-            crate::image::unsized_image(url, alt, ui.available_width())
-          };
-          let (response, clicked) = crate::image::add_image(
-            ui,
-            image,
-            alt,
-            title.as_deref(),
-            link.as_deref(),
-            self.link_handler,
-            self.interactable,
-          );
-          out.add(response.rect);
-          out.link_clicked |= clicked;
-          cache_block_height(ui, block_sz_id, revision, i, || hash_block(&tokens[i], style, font), before_y);
-          i += 1;
-          text_start = i;
-          after_block(&mut i, &mut text_start, end, ui);
-        }
-        #[cfg(not(feature = "images"))]
-        Token::Image { alt, url, title, link, .. } => {
-          let had_content = text_start < i;
-          self.flush_text_range(ui, tokens, font, color, text_start, i, style, revision, out);
-          before_block(had_content, ui);
-          let block_sz_id = self.id.with(("block_sz", i));
-          if try_cull_block(ui, out, block_sz_id, revision, i, || hash_block(&tokens[i], style, font)) {
-            i += 1;
-            text_start = i;
-            after_block(&mut i, &mut text_start, end, ui);
-            continue;
-          }
-          let before_y = ui.available_rect_before_wrap().min.y;
-          let text = if alt.is_empty() { url.as_ref() } else { alt.as_ref() };
-          let rich_text = egui::RichText::new(text).font(font.clone());
-          if self.interactable {
-            let (href, title, handler) =
-              crate::image::image_link_target(url, title.as_deref(), link.as_deref(), self.link_handler);
-            let mut response = ui.link(rich_text);
+          let load = crate::image::image_load(self.link_handler, url);
+          if load == ImageLoad::Load {
+            let image = if width.is_some() || height.is_some() {
+              let size = crate::image::image_size(ui, url, *width, *height, ui.available_width());
+              crate::image::sized_image(url, alt, size)
+            } else {
+              crate::image::unsized_image(url, alt, ui.available_width())
+            };
+            let (response, clicked) = crate::image::add_image(
+              ui,
+              image,
+              alt,
+              title.as_deref(),
+              link.as_deref(),
+              self.link_handler,
+              self.interactable,
+            );
             out.add(response.rect);
-            if let Some(tooltip) = crate::layout::link_tooltip(ui, handler, href, title) {
-              response = response.on_hover_text_at_pointer(tooltip);
-            }
-            let clicked = crate::link::link_clicked(&response);
-            if clicked {
-              crate::layout::open_link(ui, &response, handler, text, href);
-            }
             out.link_clicked |= clicked;
+          } else if load == ImageLoad::Text && link.is_none() {
+            // The handler shows the image as text: no link, and no other method of the handler sees the URL.
+            self.image_text(ui, out, font, color, alt, url);
           } else {
-            // A label that is not interactable shows the link in the color of a link, with no hover and no click,
-            // as a link in the text.
-            let label = egui::Label::new(rich_text.color(ui.visuals().hyperlink_color));
-            out.add(ui.add(label.sense(Sense::hover()).selectable(false)).rect);
+            // Without the `images` feature, or when the link handler does not load the image, the image is a link.
+            // An image in a link is part of the link, also for `ImageLoad::Text`.
+            self.image_link(ui, out, font, alt, url, title.as_deref(), link.as_deref());
           }
           cache_block_height(ui, block_sz_id, revision, i, || hash_block(&tokens[i], style, font), before_y);
           i += 1;
@@ -1157,6 +1127,49 @@ impl<'a> MarkdownLabel<'a> {
 
     // Flush remaining text.
     self.flush_text_range(ui, tokens, font, color, text_start, end, style, revision, out);
+  }
+
+  /// Show an image that the label does not load as a link with the text of [`crate::image::image_link_text`]. The
+  /// link goes where [`crate::image::image_link_target`] says.
+  #[allow(clippy::too_many_arguments)]
+  fn image_link(
+    &self,
+    ui: &mut Ui,
+    out: &mut Rendered,
+    font: &FontId,
+    alt: &str,
+    url: &str,
+    title: Option<&str>,
+    link: Option<&crate::types::ImageLink<'_>>,
+  ) {
+    let text = crate::image::image_link_text(alt, url, link);
+    let rich_text = egui::RichText::new(text).font(font.clone());
+    if self.interactable {
+      let (href, title, handler) = crate::image::image_link_target(url, title, link, self.link_handler);
+      let mut response = ui.link(rich_text);
+      out.add(response.rect);
+      if let Some(tooltip) = crate::layout::link_tooltip(ui, handler, href, title) {
+        response = response.on_hover_text_at_pointer(tooltip);
+      }
+      let clicked = crate::link::link_clicked(&response);
+      if clicked {
+        crate::layout::open_link(ui, &response, handler, text, href);
+      }
+      out.link_clicked |= clicked;
+    } else {
+      // A label that is not interactable shows the link in the color of a link, with no hover and no click,
+      // as a link in the text.
+      let label = egui::Label::new(rich_text.color(ui.visuals().hyperlink_color));
+      out.add(ui.add(label.sense(Sense::hover()).selectable(false)).rect);
+    }
+  }
+
+  /// Show an image that the label does not load, for [`ImageLoad::Text`], as plain text: its alt text, or its URL
+  /// when the alt text is empty. The text has no hover and no click, and does not reach the link handler.
+  fn image_text(&self, ui: &mut Ui, out: &mut Rendered, font: &FontId, color: Color32, alt: &str, url: &str) {
+    let text = crate::image::image_link_text(alt, url, None);
+    let label = egui::Label::new(egui::RichText::new(text).font(font.clone()).color(color));
+    out.add(ui.add(label.sense(Sense::hover()).selectable(false)).rect);
   }
 
   /// Render the tokens `start..end`, which hold no block, as one galley.

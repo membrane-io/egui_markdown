@@ -8,7 +8,7 @@ use egui::{
 use egui_extras::{Column, TableBuilder};
 
 use crate::layout::{append_link_to_job, render_link_in_ui};
-use crate::link::LinkHandler;
+use crate::link::{ImageLoad, LinkHandler};
 use crate::style::InlineCodeStyle;
 use crate::types::{Alignment, ImageLink, TableData, Token, TokenStyle};
 
@@ -238,8 +238,9 @@ struct CellLine<'a, 's> {
   size: Vec2,
 }
 
-/// The rows of a cell. A [`Token::Newline`], such as from a `<br>` tag, starts a row. Without the `images`
-/// feature, an image is a link in the text.
+/// The rows of a cell. A [`Token::Newline`], such as from a `<br>` tag, starts a row. An image that the label
+/// does not load, without the `images` feature or after [`LinkHandler::load_image`], is part of the text: a link
+/// for [`ImageLoad::Link`], or plain text for [`ImageLoad::Text`].
 fn layout_cell<'a, 's>(ui: &Ui, tokens: &'a [Token<'s>], style: &CellStyle, is_header: bool) -> Vec<CellLine<'a, 's>> {
   let lines: Vec<&[Token<'s>]> = tokens.split(Token::is_newline).collect();
   let single_line = lines.len() == 1;
@@ -257,7 +258,7 @@ fn layout_cell<'a, 's>(ui: &Ui, tokens: &'a [Token<'s>], style: &CellStyle, is_h
       let mut text_start = 0;
       for (i, token) in line.iter().enumerate() {
         let Token::Image { alt, url, title, width, height, link } = token else { continue };
-        if !cfg!(feature = "images") {
+        if crate::image::image_load(style.link_handler, url) != ImageLoad::Load {
           continue;
         }
         if text_start < i {
@@ -323,7 +324,11 @@ fn render_cell(ui: &mut Ui, tokens: &[Token<'_>], style: &CellStyle, is_header: 
 
 /// Paint a run of text and links in a row of a cell. Return whether a link in the run received a click.
 fn render_text_run(ui: &mut Ui, tokens: &[Token<'_>], style: &CellStyle, is_header: bool) -> bool {
-  let has_links = tokens.iter().any(|t| matches!(t, Token::Link { .. } | Token::Image { .. }));
+  let has_links = tokens.iter().any(|t| match t {
+    Token::Link { .. } => true,
+    Token::Image { url, link, .. } => !crate::image::shows_as_text(style.link_handler, url, link.as_deref()),
+    _ => false,
+  });
   if !has_links {
     ui.label(style.job(ui, tokens, is_header));
     return false;
@@ -350,12 +355,28 @@ fn render_text_run(ui: &mut Ui, tokens: &[Token<'_>], style: &CellStyle, is_head
           style.interactable,
         );
       }
+      Token::Image { alt, url, link: None, .. } if crate::image::shows_as_text(style.link_handler, url, None) => {
+        // Plain text in the format of the text around it, which does not reach the link handler.
+        let format = token_style_to_format(
+          &TokenStyle::default(),
+          style.font_id,
+          style.color,
+          style.strong_color,
+          style.has_bold,
+          is_header,
+          ui,
+          style.inline_code_style,
+        );
+        let mut job = LayoutJob::default();
+        job.append(crate::image::image_link_text(alt, url, None), 0.0, format);
+        ui.label(job);
+      }
       Token::Image { alt, url, title, link, .. } => {
         let (href, title, handler) =
           crate::image::image_link_target(url, title.as_deref(), link.as_deref(), style.link_handler);
         link_clicked |= render_link_in_ui(
           ui,
-          image_link_text(alt, url),
+          crate::image::image_link_text(alt, url, link.as_deref()),
           href,
           title,
           &link_font,
@@ -384,16 +405,6 @@ fn render_text_run(ui: &mut Ui, tokens: &[Token<'_>], style: &CellStyle, is_head
     }
   }
   link_clicked
-}
-
-/// The text of the link that stands for an image without the `images` feature: the alt text, or the URL
-/// when the image has no alt text.
-fn image_link_text<'a>(alt: &'a str, url: &'a str) -> &'a str {
-  if alt.is_empty() {
-    url
-  } else {
-    alt
-  }
 }
 
 /// The font and the color of a link in a table cell. A link in the header is bold: it uses the `"bold"` font
@@ -491,6 +502,19 @@ fn tokens_to_layout_job(
           link_handler,
         );
       }
+      Token::Image { alt, url, link: None, .. } if crate::image::shows_as_text(link_handler, url, None) => {
+        let format = token_style_to_format(
+          &TokenStyle::default(),
+          font_id,
+          color,
+          strong_color,
+          has_bold,
+          is_header,
+          ui,
+          inline_code_style,
+        );
+        job.append(crate::image::image_link_text(alt, url, None), 0.0, format);
+      }
       Token::Image { alt, url, title, link, .. } => {
         let (link_font, link_color) = link_font_and_color(font_id, hyperlink_color, strong_color, has_bold, is_header);
         let base_format = TextFormat::default();
@@ -498,7 +522,7 @@ fn tokens_to_layout_job(
         append_link_to_job(
           ui,
           &mut job,
-          image_link_text(alt, url),
+          crate::image::image_link_text(alt, url, link.as_deref()),
           href,
           &link_font,
           &base_format,

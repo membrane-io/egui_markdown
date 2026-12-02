@@ -1,10 +1,27 @@
 use egui::{Ui, Vec2};
 
-use crate::link::LinkHandler;
+use crate::link::{ImageLoad, LinkHandler};
 use crate::types::ImageLink;
 
 /// The side of the square that an image takes while it loads, the same as in [`egui::Image`].
 const LOADING_SIDE: f32 = 24.0;
+
+/// What the label does with the image at `url`: the answer of [`LinkHandler::load_image`] with the `images`
+/// feature, else [`ImageLoad::Link`]. The label creates an [`egui::Image`] only for [`ImageLoad::Load`], so that
+/// no loader sees the URL of another image. Each caller asks before [`image_size`], [`sized_image`] or
+/// [`unsized_image`].
+pub(crate) fn image_load(handler: Option<&dyn LinkHandler>, url: &str) -> ImageLoad {
+  if !cfg!(feature = "images") {
+    return ImageLoad::Link;
+  }
+  handler.map_or(ImageLoad::Load, |handler| handler.load_image(url))
+}
+
+/// Whether the label shows the image at `url` as plain text: [`ImageLoad::Text`] for an image that is not in a
+/// link. An image in a link that the label does not load is part of the link, and shows as a link to its href.
+pub(crate) fn shows_as_text(handler: Option<&dyn LinkHandler>, url: &str, link: Option<&ImageLink<'_>>) -> bool {
+  link.is_none() && image_load(handler, url) == ImageLoad::Text
+}
 
 /// The size of the image at `url` in a space that is `max_width` wide.
 ///
@@ -67,11 +84,13 @@ pub(crate) fn add_image(
   (response, clicked)
 }
 
-/// The href, the title and the link handler of the link that shows an image without the `images` feature.
+/// The href, the title and the link handler of the link that shows an image that the label does not load.
 ///
 /// An image in a link links to the href of the link, and uses `handler`, because the link is a markdown link.
 /// The title is the title of the image, else the title of the link. An image that is not in a link links to
-/// its `url`, with its `title` and no link handler.
+/// its `url`, with its `title`. Without the `images` feature, that link has no link handler. With the feature,
+/// the label shows the link only for an image for which [`LinkHandler::load_image`] returned
+/// [`ImageLoad::Link`], and the link uses `handler`, so that the handler sees a click on the image.
 pub(crate) fn image_link_target<'a>(
   url: &'a str,
   title: Option<&'a str>,
@@ -80,7 +99,24 @@ pub(crate) fn image_link_target<'a>(
 ) -> (&'a str, Option<&'a str>, Option<&'a dyn LinkHandler>) {
   match link {
     Some(link) => (&link.href, title.or(link.title.as_deref()), handler),
-    None => (url, title, None),
+    None => (url, title, handler.filter(|_| cfg!(feature = "images"))),
+  }
+}
+
+/// The text that stands for an image that the label does not load, as a link or as plain text: the alt text, or
+/// the URL when the image has no alt text.
+///
+/// With the `images` feature, an image in a link with no alt text shows the href of the link instead, as a
+/// screen reader names a loaded image in a link. The image is part of the link, so the text reaches the link
+/// handler, and no method but [`LinkHandler::load_image`] may see the URL of the image. Without the feature, the
+/// label does not ask [`LinkHandler::load_image`], and the image shows its URL, as before.
+pub(crate) fn image_link_text<'a>(alt: &'a str, url: &'a str, link: Option<&'a ImageLink<'_>>) -> &'a str {
+  if !alt.is_empty() {
+    alt
+  } else if let Some(link) = link.filter(|_| cfg!(feature = "images")) {
+    &link.href
+  } else {
+    url
   }
 }
 
@@ -91,7 +127,6 @@ pub(crate) fn sized_image<'a>(url: &'a str, alt: &str, size: Vec2) -> egui::Imag
 }
 
 /// The image at `url`, as wide as it is, up to `max_width`, with a spinner while it loads.
-#[cfg(feature = "images")]
 pub(crate) fn unsized_image<'a>(url: &'a str, alt: &str, max_width: f32) -> egui::Image<'a> {
   with_alt_text(egui::Image::new(url).max_width(max_width), alt)
 }

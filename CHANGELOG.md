@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `LinkHandler::load_image` and `ImageLoad`, which decide which image URLs a label loads, for example to
+  block remote images in the reply of an agent. `ImageLoad::Load`, the default, loads the image.
+  `ImageLoad::Link` shows a link to the image instead, as without the `images` feature, and a click on it
+  opens the image. `ImageLoad::Text` shows the alt text as plain text, with no link to the image, which suits
+  untrusted text. `ImageLoad` is non-exhaustive, so that a later version can add an answer. ([#57])
+
 ## [0.2.0] - 2026-12-01
 
 ### Breaking
@@ -268,3 +276,4 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 [#51]: https://github.com/membrane-io/egui_markdown/pull/51
 [#52]: https://github.com/membrane-io/egui_markdown/pull/52
 [#53]: https://github.com/membrane-io/egui_markdown/pull/53
+[#57]: https://github.com/membrane-io/egui_markdown/pull/57
