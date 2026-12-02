@@ -19,10 +19,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - An empty fenced code block showed nothing, and a fenced block with only blank lines showed a thin strip. A
   streamed fence showed nothing until its first code character. Now an empty code block is an empty box with the
-  height of a block with one line, as on GitHub, from the moment its fence opens. ([#56])
-- Heal closed an open fence in a list item with a fence in the first column, which ended the list and opened
-  a new fence. A streamed fence in a list item now gets a closing fence with the indent of its opener. Heal also
-  finds a fence that starts on the line of a list marker, and finds no fence in an indented code block. ([#56])
+  height of a block with one line, as on GitHub, from the moment its fence opens. Heal closes a streamed fence in a
+  list item with a closing fence in the item, so the fence shows one box. ([#56])
+- Heal did not find a fence that starts on the line of a list marker, as in `` - ```bash ``, and added a backtick
+  to its code while it streamed. ([#56])
 
 ## [0.2.0] - 2026-12-01
 
