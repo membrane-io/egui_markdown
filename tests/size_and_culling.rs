@@ -142,3 +142,53 @@ fn a_culled_table_follows_the_table_style() {
   height(&fresh);
   assert_eq!(culled, height(&fresh));
 }
+
+/// The height that `calculate_size` measures and the height that `show` allocates for `md`.
+fn measured_and_shown(ctx: &Context, md: &str, scroll: bool) -> (f32, f32) {
+  let label = || MarkdownLabel::new(Id::NULL.with(md), md).scroll_code_blocks(scroll);
+  let mut measured = 0.0;
+  let mut shown = 0.0;
+  for _ in 0..2 {
+    frame(ctx, vec2(300.0, 600.0), |ui| {
+      measured = label().calculate_size(ui).y;
+      let top = ui.min_rect().bottom();
+      label().show(ui);
+      shown = ui.min_rect().bottom() - top;
+    });
+  }
+  (measured, shown)
+}
+
+/// An empty code block has the height of a code block with one line, in the measure and in the render.
+#[test]
+fn an_empty_code_block_has_the_height_of_a_one_line_block() {
+  for scroll in [false, true] {
+    let ctx = Context::default();
+    let (measured, shown) = measured_and_shown(&ctx, "Text.\n\n```py\n```", scroll);
+    let (_, one_line) = measured_and_shown(&ctx, "Text.\n\n```py\nx\n```", scroll);
+    assert_eq!(measured, shown, "scroll {scroll}");
+    assert_eq!(shown, one_line, "scroll {scroll}");
+  }
+}
+
+/// An empty code block outside the view takes the height of its last render, which is the height of a code block
+/// with one line.
+#[test]
+fn a_culled_empty_code_block_keeps_its_height() {
+  let mut all = Vec::new();
+  for code in ["```py\n```", "```py\nx\n```"] {
+    let md = format!("{}{code}\n\nOutro.", "Intro.\n\n".repeat(40));
+    let ctx = Context::default();
+    let mut heights = Vec::new();
+    for _ in 0..3 {
+      frame(&ctx, vec2(300.0, 100.0), |ui| {
+        let top = ui.min_rect().top();
+        MarkdownLabel::new(Id::NULL.with("culled"), &md).scroll_code_blocks(true).show(ui);
+        heights.push(ui.min_rect().bottom() - top);
+      });
+    }
+    assert!(heights.windows(2).all(|w| w[0] == w[1]), "{code:?}: {heights:?}");
+    all.push(heights[0]);
+  }
+  assert_eq!(all[0], all[1]);
+}

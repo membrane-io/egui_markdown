@@ -15,6 +15,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   opens the image. `ImageLoad::Text` shows the alt text as plain text, with no link to the image, which suits
   untrusted text. `ImageLoad` is non-exhaustive, so that a later version can add an answer. ([#57])
 
+### Fixed
+
+- An empty fenced code block showed nothing, and a fenced block with only blank lines showed a thin strip. A
+  streamed fence showed nothing until its first code character. Now an empty code block is an empty box with the
+  height of a block with one line, as on GitHub, from the moment its fence opens. Heal closes a streamed fence in a
+  list item with a closing fence in the item, so the fence shows one box. ([#56])
+- Heal did not find a fence that starts on the line of a list marker, as in `` - ```bash ``, and added a backtick
+  to its code while it streamed. ([#56])
+
 ## [0.2.0] - 2026-12-01
 
 ### Breaking
@@ -276,4 +285,5 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 [#51]: https://github.com/membrane-io/egui_markdown/pull/51
 [#52]: https://github.com/membrane-io/egui_markdown/pull/52
 [#53]: https://github.com/membrane-io/egui_markdown/pull/53
+[#56]: https://github.com/membrane-io/egui_markdown/pull/56
 [#57]: https://github.com/membrane-io/egui_markdown/pull/57

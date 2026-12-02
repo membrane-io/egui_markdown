@@ -277,17 +277,20 @@ fn decode_entities(value: CowStr<'_>) -> CowStr<'_> {
 /// assert_eq!(heal("\\*escaped"), "\\*escaped");
 /// ```
 pub fn heal(s: &str) -> Cow<'_, str> {
-  let mut fence = None;
+  let mut fences = FenceScan::default();
   for line in s.lines() {
-    fence = next_fence(fence, line);
+    fences.line(line);
   }
-  if let Some(fence) = fence {
-    // Only a run of the same character, at least as long as the opener, closes a fence.
-    let mut healed = String::with_capacity(s.len() + fence.len + 1);
+  if let Some(fence) = fences.open {
+    // Only a run of the same character, at least as long as the opener, closes a fence. The run gets the indent
+    // of the opener, with spaces for its list markers, because a run in the first column ends a list item that holds
+    // the fence.
+    let mut healed = String::with_capacity(s.len() + fence.indent.len() + fence.len + 1);
     healed.push_str(s);
     if !s.ends_with('\n') {
       healed.push('\n');
     }
+    healed.extend(fence.indent.chars().map(|c| if c == '\t' { '\t' } else { ' ' }));
     healed.extend(std::iter::repeat_n(fence.marker, fence.len));
     return Cow::Owned(healed);
   }
@@ -310,30 +313,126 @@ pub fn heal(s: &str) -> Cow<'_, str> {
 
 /// The opening run of a fenced code block.
 #[derive(Clone, Copy)]
-struct Fence {
+struct Fence<'s> {
   marker: char,
   len: usize,
+  /// The text of the line before the run: whitespace, and the markers of the list items that start on the line.
+  indent: &'s str,
+  /// The content column of the list item that holds the fence, or 0 outside a list.
+  container: usize,
 }
 
-/// The open fence after `line`, given the open fence before it.
+/// The fences of a text, one line at a time.
 ///
-/// A fence opens with a run of 3 or more backticks or tildes, and a backtick fence has no backtick
-/// after its run. It closes with a run of the same character that is at least as long, with nothing
-/// after it. So a backtick run inside a tilde fence, or a short run inside a long fence, is code.
-fn next_fence(open: Option<Fence>, line: &str) -> Option<Fence> {
-  let body = line.trim_start();
-  let Some(marker) = body.chars().next().filter(|c| matches!(c, '`' | '~')) else { return open };
-  let len = body.len() - body.trim_start_matches(marker).len();
-  if len < 3 {
-    return open;
+/// The scan follows list items by column, and it differs from pulldown-cmark in these places:
+///
+/// - A lazy line of a paragraph does not end its list item, but the scan takes it as the end. A fence later in the
+///   item can then look like indented code, and so can a fence in a footnote definition, because the scan does not
+///   know footnotes. While such a fence streams, the inline heal can add a closer, such as a backtick for the run of
+///   the fence, inside the code. The same happens to an indented code block that starts with a run of backticks.
+///   0.2.0 took these runs as fences and added no backtick.
+/// - A list marker that cannot interrupt a paragraph, as in `` Text\n2. ``` ``, still opens an item, so the line
+///   shows an empty code block until the next line arrives.
+/// - A thematic break made of list markers, such as `- - -`, opens list items, so a run indented 4 columns below it
+///   opens a fence.
+/// - A line that starts an inline code span after a list marker, such as `` - ```x``` ``, is a fence until its
+///   closing run arrives, so it shows an empty code block for a few frames.
+/// - A list item with a content column of 64 or more has no bit, so the scan takes the lines after its first line as
+///   outside it.
+/// - A run in an HTML block, as in `` <div>\n``` ``, opens a fence, so heal adds a closing fence, which shows as an
+///   empty code block also when the reply is complete.
+#[derive(Clone, Copy, Default)]
+struct FenceScan<'s> {
+  /// The open fence.
+  open: Option<Fence<'s>>,
+  /// A bit for the content column of each list item that the next line can be in. Columns from 64 on have no bit.
+  items: u64,
+}
+
+impl<'s> FenceScan<'s> {
+  /// Scan `line`.
+  ///
+  /// A fence opens with a run of 3 or more backticks or tildes, and a backtick fence has no backtick
+  /// after its run. It closes with a run of the same character that is at least as long, with nothing
+  /// after it. So a backtick run inside a tilde fence, or a short run inside a long fence, is code.
+  ///
+  /// A run can open a fence after the markers of list items. A run indented 4 or more columns past the content
+  /// column of its list item, or past the first column outside a list, is a line of an indented code block or of
+  /// a paragraph. A line indented less than the content column of an item ends the item, and a fence in the item
+  /// with it. A closing run indented 4 or more columns past the content column is code. A run after a quote marker
+  /// opens no fence.
+  ///
+  /// Returns whether `line` is code or the closing run of a fence that was open before it.
+  fn line(&mut self, line: &'s str) -> bool {
+    if line.trim().is_empty() {
+      return self.open.is_some();
+    }
+    let (mut column, mut at) = skip_indent(line, 0, 0);
+    if let Some(fence) = self.open {
+      if column >= fence.container {
+        let body = &line[at..];
+        let len = body.len() - body.trim_start_matches(fence.marker).len();
+        if column - fence.container < 4 && len >= fence.len && body[len..].trim().is_empty() {
+          self.open = None;
+        }
+        return true;
+      }
+      // The line ends the list item, and the fence ends with no closing run.
+      self.open = None;
+    }
+    if column < 63 {
+      self.items &= (2 << column) - 1;
+    }
+    let mut container = self.items.checked_ilog2().map_or(0, |bit| bit as usize);
+    while column - container < 4 {
+      let body = &line[at..];
+      if let Some(marker) = list_marker_len(body) {
+        let marker_end = column + marker;
+        (column, at) = skip_indent(line, at + marker, marker_end);
+        // After 5 or more columns of space, or none, the content starts 1 column after the marker.
+        container = if at == line.len() || column - marker_end > 4 { marker_end + 1 } else { column };
+        if container < 64 {
+          self.items |= 1 << container;
+        }
+        if at == line.len() {
+          return false;
+        }
+        continue;
+      }
+      let Some(marker) = body.chars().next().filter(|c| matches!(c, '`' | '~')) else { return false };
+      let len = body.len() - body.trim_start_matches(marker).len();
+      if len >= 3 && !(marker == '`' && body[len..].contains('`')) {
+        self.open = Some(Fence { marker, len, indent: &line[..at], container });
+      }
+      return false;
+    }
+    false
   }
-  let rest = &body[len..];
-  match open {
-    Some(fence) if fence.marker == marker && len >= fence.len && rest.trim().is_empty() => None,
-    Some(fence) => Some(fence),
-    None if marker == '`' && rest.contains('`') => None,
-    None => Some(Fence { marker, len }),
+}
+
+/// The column and byte after the spaces and tabs of `line` from byte `at`, which is at column `column`.
+fn skip_indent(line: &str, mut at: usize, mut column: usize) -> (usize, usize) {
+  for byte in line[at..].bytes() {
+    match byte {
+      b' ' => column += 1,
+      b'\t' => column += 4 - column % 4,
+      _ => break,
+    }
+    at += 1;
   }
+  (column, at)
+}
+
+/// The length of the list marker at the start of `body`: a bullet, or 1 to 9 digits and a `.` or `)`, then a
+/// space, a tab or the end of the line.
+fn list_marker_len(body: &str) -> Option<usize> {
+  let digits = body.len() - body.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+  let len = match digits {
+    0 if body.starts_with(['-', '*', '+']) => 1,
+    1..=9 if body[digits..].starts_with(['.', ')']) => digits + 1,
+    _ => return None,
+  };
+  matches!(body.as_bytes().get(len), None | Some(b' ' | b'\t')).then_some(len)
 }
 
 /// `s` without its last line when that line holds only block markers, or when that line is a
@@ -431,7 +530,7 @@ fn ends_with_footnote_ref(s: &str) -> bool {
 /// in the linked image `[![logo](logo.png)](https://site)`. Each open image gets its own `]()`, and so does
 /// the innermost open link, because a link cannot hold a link: a `[` before it stays text.
 fn heal_inline(s: &str) -> (&str, String) {
-  let mut fence = None;
+  let mut fences = FenceScan::default();
   let mut in_inline_code = false;
   let mut open_star_bold = false;
   let mut open_star_italic = false;
@@ -453,9 +552,7 @@ fn heal_inline(s: &str) -> (&str, String) {
     line_start += raw.len();
     let line = raw.strip_suffix('\n').map_or(raw, |line| line.strip_suffix('\r').unwrap_or(line));
     let trimmed = line.trim();
-    let was_in_fence = fence.is_some();
-    fence = next_fence(fence, line);
-    if was_in_fence || fence.is_some() {
+    if fences.line(line) || fences.open.is_some() {
       continue;
     }
     // A blank line, also in a quote, ends the paragraph, and no inline construct continues past it.
@@ -774,6 +871,9 @@ fn parse_into<'s>(s: &'s str, tokens: &mut Vec<Token<'s>>) {
   let mut current_style = TokenStyle::default();
   let mut link: Option<OpenLink> = None;
   let mut in_code_block = false;
+  // Whether the code block that the parser is in gave text. pulldown-cmark gives no text for a fence with no
+  // lines, so the end of such a block gives its empty token.
+  let mut code_block_has_text = false;
   // Images nest in the alt text of an image, so this counts the open images. The outermost image is the
   // image, and the text of the images in it is its alt text, as CommonMark says.
   let mut image_depth = 0usize;
@@ -979,6 +1079,7 @@ fn parse_into<'s>(s: &'s str, tokens: &mut Vec<Token<'s>>) {
         } else if let Some(link) = &mut link {
           append_text(&mut link.text, text);
         } else if in_code_block {
+          code_block_has_text = true;
           tokens.push(Token::CodeBlock { text: trim_end_newlines(text), language: current_code_language.clone() });
         } else {
           tokens.push(Token::Text { text, style: current_style.clone() });
@@ -1090,6 +1191,7 @@ fn parse_into<'s>(s: &'s str, tokens: &mut Vec<Token<'s>>) {
             pulldown_cmark::CodeBlockKind::Indented => None,
           };
           in_code_block = true;
+          code_block_has_text = false;
         }
         Tag::List(start) => {
           let is_ordered = start.is_some();
@@ -1182,6 +1284,9 @@ fn parse_into<'s>(s: &'s str, tokens: &mut Vec<Token<'s>>) {
 
       Event::End(tag) => match tag {
         TagEnd::CodeBlock => {
+          if !code_block_has_text {
+            tokens.push(Token::CodeBlock { text: CowStr::Borrowed(""), language: current_code_language.take() });
+          }
           in_code_block = false;
           current_code_language = None;
         }
@@ -1258,7 +1363,7 @@ pub(crate) struct ResumePoint {
 /// `<pre` runs past blank lines. Every line that starts with `[` and holds `]:`, and every line that
 /// starts with `<`, counts.
 fn last_resume_point(s: &str, from: usize) -> Result<Option<ResumePoint>, ()> {
-  let mut fence = None;
+  let mut fences = FenceScan::default();
   let mut after_blank = false;
   let mut last = None;
   let mut at = from;
@@ -1267,7 +1372,8 @@ fn last_resume_point(s: &str, from: usize) -> Result<Option<ResumePoint>, ()> {
     at += raw.len();
     let line = raw.strip_suffix('\n').unwrap_or(raw);
     let line = line.strip_suffix('\r').unwrap_or(line);
-    if fence.is_none() {
+    let in_fence = fences.line(line);
+    if !in_fence {
       let body = line.trim_start_matches(' ');
       if body.starts_with('<') || (body.starts_with('[') && body.contains("]:")) {
         return Err(());
@@ -1276,9 +1382,7 @@ fn last_resume_point(s: &str, from: usize) -> Result<Option<ResumePoint>, ()> {
         last = Some(ResumePoint { byte: line_start, line_end: at });
       }
     }
-    let was_in_fence = fence.is_some();
-    fence = next_fence(fence, line);
-    after_blank = !was_in_fence && fence.is_none() && line.trim().is_empty();
+    after_blank = !in_fence && fences.open.is_none() && line.trim().is_empty();
   }
   Ok(last)
 }
@@ -1780,6 +1884,64 @@ mod tests {
     }
   }
 
+  /// The code blocks of `md`, as their text and language.
+  fn code_blocks(md: &str) -> Vec<(String, Option<String>)> {
+    parse(md)
+      .tokens
+      .iter()
+      .filter_map(|t| match t {
+        Token::CodeBlock { text, language } => Some((text.to_string(), language.as_deref().map(str::to_owned))),
+        _ => None,
+      })
+      .collect()
+  }
+
+  /// pulldown-cmark gives no text for a fence with no lines, so the end of the block gives its token.
+  #[test]
+  fn an_empty_fence_is_an_empty_code_block() {
+    let empty = |language: Option<&str>| vec![(String::new(), language.map(str::to_owned))];
+    assert_eq!(code_blocks("```\n```"), empty(None));
+    assert_eq!(code_blocks("```py\n```"), empty(Some("py")));
+    assert_eq!(code_blocks("~~~py\n~~~"), empty(Some("py")));
+    assert_eq!(code_blocks("```\n\n```"), empty(None));
+    assert_eq!(code_blocks("```py\n\n\n```"), empty(Some("py")));
+    // An open fence runs to the end of the text.
+    assert_eq!(code_blocks("```py"), empty(Some("py")));
+    assert_eq!(code_blocks("Intro\n\n```py\n"), empty(Some("py")));
+    assert_eq!(code_blocks("Text before.\n\n```\n```\n\nText after."), empty(None));
+  }
+
+  #[test]
+  fn a_code_block_with_text_is_one_token() {
+    assert_eq!(code_blocks("```py\na\n\nb\n\n```"), vec![("a\n\nb".to_owned(), Some("py".to_owned()))]);
+    assert_eq!(code_blocks("    indented\n"), vec![("indented".to_owned(), None)]);
+  }
+
+  /// An empty code block has the tokens around it of a code block with one line, in a list item, where the
+  /// block starts its own row after an empty marker, and in a blockquote.
+  #[test]
+  fn an_empty_code_block_has_the_tokens_of_a_one_line_block() {
+    for (empty, one_line) in [
+      ("- item\n\n  ```py\n  ```\n- next", "- item\n\n  ```py\n  x\n  ```\n- next"),
+      ("- item\n  ```\n  ```", "- item\n  ```\n  x\n  ```"),
+      ("> ```\n> ```", "> ```\n> x\n> ```"),
+      ("> Quote.\n>\n> ```\n> ```\n\nAfter.", "> Quote.\n>\n> ```\n> x\n> ```\n\nAfter."),
+    ] {
+      let (empty_md, one_line_md) = (parse(empty), parse(one_line));
+      fn kinds<'s>(tokens: &[Token<'s>]) -> Vec<std::mem::Discriminant<Token<'s>>> {
+        tokens.iter().map(std::mem::discriminant).collect()
+      }
+      assert_eq!(
+        kinds(&empty_md.tokens),
+        kinds(&one_line_md.tokens),
+        "{:?}\n{:?}",
+        empty_md.tokens,
+        one_line_md.tokens
+      );
+      assert_eq!(code_blocks(empty), vec![(String::new(), code_blocks(one_line)[0].1.clone())], "{empty:?}");
+    }
+  }
+
   #[test]
   fn link_with_code_text() {
     let md = parse("[`code`](https://example.com)");
@@ -1866,6 +2028,115 @@ mod tests {
     let healed = super::heal(input);
     assert!(healed.ends_with("\n```"));
     assert!(!healed.ends_with("\n\n```"));
+  }
+
+  /// Heal closes a fence with the indent of its opening line, so the closing fence is in the same list item.
+  #[test]
+  fn heal_closes_a_fence_in_a_list_item_with_its_indent() {
+    assert_eq!(super::heal("Intro\n\n- Step:\n\n  ```bash\n  npm"), "Intro\n\n- Step:\n\n  ```bash\n  npm\n  ```");
+    assert_eq!(super::heal("1. Step:\n   ```bash\n   npm\n"), "1. Step:\n   ```bash\n   npm\n   ```");
+    assert_eq!(super::heal("- a\n  - b\n\n    ```\n    x"), "- a\n  - b\n\n    ```\n    x\n    ```");
+    assert_eq!(super::heal("10. Step:\n\n    ~~~~py\n    x"), "10. Step:\n\n    ~~~~py\n    x\n    ~~~~");
+    assert_eq!(super::heal("- Step:\n\n\t```\n\tx"), "- Step:\n\n\t```\n\tx\n\t```");
+    assert_eq!(super::heal("- Step:\n\n ```\n x"), "- Step:\n\n ```\n x\n ```");
+  }
+
+  /// A fence can start on the line of its list marker. Heal closes it with spaces in place of the marker.
+  #[test]
+  fn heal_closes_a_fence_on_the_line_of_a_list_marker() {
+    assert_eq!(super::heal("- ```bash\n  npm"), "- ```bash\n  npm\n  ```");
+    assert_eq!(super::heal("10. ~~~\n    x"), "10. ~~~\n    x\n    ~~~");
+    assert_eq!(super::heal("- a\n  - ```\n    x"), "- a\n  - ```\n    x\n    ```");
+    let done = "- ```bash\n  npm i\n  ```\n\nDone.";
+    assert!(matches!(super::heal(done), Cow::Borrowed(_)), "{:?}", super::heal(done));
+    assert_eq!(super::heal("1. ```\n   x\n   ```\n\n**b"), "1. ```\n   x\n   ```\n\n**b**");
+  }
+
+  /// A run of backticks indented 4 or more spaces past its container is a line of an indented code block, not a
+  /// fence, so heal appends no closing fence.
+  #[test]
+  fn heal_sees_no_fence_in_an_indented_code_block() {
+    let done = "Example:\n\n    ```\n    code\n\nMore text.";
+    assert!(matches!(super::heal(done), Cow::Borrowed(_)), "{:?}", super::heal(done));
+    // The inline heal still closes the run as inline code.
+    let prefixes = done.char_indices().map(|(at, _)| &done[..at]).skip(1);
+    for md in prefixes.chain(["- a\n\n      ```\n      x", "-     ```\n      x"]) {
+      let healed = super::heal(md);
+      assert!(healed.get(md.len()..).is_none_or(|added| !added.contains("```")), "{healed:?}");
+    }
+    // A run in a nested list item is a fence.
+    assert_eq!(super::heal("- a\n  - b\n\n    ```\n    x"), "- a\n  - b\n\n    ```\n    x\n    ```");
+  }
+
+  /// At each prefix of a reply with a fence in a list item, the healed text has the one code block of the reply
+  /// once the fence opens, and no code block before.
+  #[test]
+  fn heal_of_each_prefix_of_a_fence_in_a_list_item_has_one_code_block() {
+    for reply in [
+      "Intro\n\n- Step:\n\n  ```bash\n  npm i\n  ```\n\nDone.",
+      "Intro\n\n1. Step:\n   ```bash\n   npm i\n   ```\n\nDone.",
+      "Intro\n\n- Outer:\n  - Inner:\n\n    ```bash\n    npm i\n    ```\n\nDone.",
+      "Intro\n\n10. Step:\n\n    ```bash\n    npm i\n    ```\n\nDone.",
+      "Intro\n\n- Step:\n\n  ~~~~py\n  x = 1\n  ~~~~\n\nDone.",
+      "Intro\n\n- Step:\n\n ```bash\n npm i\n ```\n\nDone.",
+      "Intro\n\n- Step:\n\n   ```bash\n   npm i\n   ```\n\nDone.",
+      "Intro\n\n- Step:\n\n\t```bash\n\tnpm i\n\t```\n\nDone.",
+      "Intro\n\n- ```bash\n  npm i\n  ```\n\nDone.",
+      "Intro\n\n10. ```bash\n    npm i\n    ```\n\nDone.",
+    ] {
+      let opened = reply.find(['`', '~']).unwrap() + 3;
+      let ends = reply.char_indices().map(|(at, _)| at).skip(1).chain([reply.len()]);
+      for end in ends {
+        let healed = super::heal(&reply[..end]);
+        let blocks = parse(&healed).tokens.iter().filter(|token| matches!(token, Token::CodeBlock { .. })).count();
+        assert_eq!(blocks, usize::from(end >= opened), "{healed:?}");
+      }
+    }
+  }
+
+  /// Replies with a fence that ends with no closing fence, at a line indented less than its list item, and a reply
+  /// with a run indented 4 columns in a fence, which is code.
+  const FENCE_ENDS: [&str; 4] = [
+    "- a\n  ```\n  x\nDone.\n\nMore.",
+    "- a\n  ```\n  x\n- b\n  ```\n  y\n  ```\n\nDone.",
+    "- a\n  ```\n  x\n\n```\nTop\n```\n\nEnd.",
+    "```\nx\n    ```\ny\n```\n",
+  ];
+
+  /// The code blocks that pulldown-cmark finds in `md`, each with its text and the number of lists it is in.
+  fn code_blocks_in_lists(md: &str) -> Vec<(usize, String)> {
+    let mut blocks = Vec::new();
+    let mut lists = 0;
+    let mut code: Option<String> = None;
+    let options =
+      Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_FOOTNOTES | Options::ENABLE_TASKLISTS;
+    for event in Parser::new_ext(md, options) {
+      match event {
+        Event::Start(Tag::List(_)) => lists += 1,
+        Event::End(TagEnd::List(_)) => lists -= 1,
+        Event::Start(Tag::CodeBlock(_)) => code = Some(String::new()),
+        Event::Text(text) => code.iter_mut().for_each(|code| code.push_str(&text)),
+        Event::End(TagEnd::CodeBlock) => blocks.push((lists, code.take().unwrap().trim_end().to_owned())),
+        _ => {}
+      }
+    }
+    blocks
+  }
+
+  /// At each prefix of a reply, the healed text has the code blocks that pulldown-cmark finds in the prefix, where
+  /// the end of the text closes an open fence. Heal adds no closing fence to a fence that has ended, so heal of the
+  /// complete reply changes nothing.
+  #[test]
+  fn heal_of_each_prefix_has_the_code_blocks_of_the_prefix() {
+    for reply in FENCE_ENDS {
+      let ends = reply.char_indices().map(|(at, _)| at).skip(1).chain([reply.len()]);
+      for end in ends {
+        let prefix = &reply[..end];
+        let healed = super::heal(prefix);
+        assert_eq!(code_blocks_in_lists(&healed), code_blocks_in_lists(prefix), "{prefix:?} heals to {healed:?}");
+      }
+      assert!(matches!(super::heal(reply), Cow::Borrowed(_)), "{:?}", super::heal(reply));
+    }
   }
 
   #[test]
@@ -2544,6 +2815,13 @@ Next [![a](u1)![b](u2)](t) and [a
 End [![z ![n](u7) w](u5)](t5).
 "#;
 
+  /// Empty fences, with and without a language, with a blank line, in a list item and in a blockquote.
+  const EMPTY_FENCES: &str = "Intro\n\n```\n```\n\n```py\n```\n\n~~~\n\n~~~\n\n- item\n\n  ```\n  ```\n- next\n\n> ```\n> ```\n\nEnd.\n\n```py\n";
+
+  /// Fences in list items: under a bullet, under an ordered marker, under a wide marker, in a nested item, and on
+  /// the line of a list marker. Then a run of backticks in an indented code block.
+  const LIST_ITEM_FENCES: &str = "Intro\n\n- Step:\n\n  ```bash\n  npm i\n  ```\n\n1. Step:\n   ```bash\n   npm i\n   ```\n\n10. Wide:\n\n    ~~~~\n    x\n    ~~~~\n\n- Outer\n  - Inner\n\n    ```\n    y\n    ```\n\n- ```sh\n  z\n  ```\n\nIndented:\n\n    ```\n    w\n\nDone.\n";
+
   fn stream_documents() -> Vec<String> {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut docs = vec![
@@ -2551,6 +2829,8 @@ End [![z ![n](u7) w](u5)](t5).
       format!("{RESUME_EDGES}\n<div>late html</div>\n\nMore."),
       format!("{RESUME_EDGES}\n[ref]: https://example.com\n"),
       LINKED_IMAGES.to_string(),
+      EMPTY_FENCES.to_string(),
+      LIST_ITEM_FENCES.to_string(),
     ];
     for entry in std::fs::read_dir(root.join("examples/markdown")).unwrap() {
       docs.push(std::fs::read_to_string(entry.unwrap().path()).unwrap());

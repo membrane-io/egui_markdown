@@ -699,8 +699,12 @@ pub type CodeThemeArg<'a> = Option<&'a syntect::highlighting::Theme>;
 #[cfg(not(feature = "syntax_highlighting"))]
 pub type CodeThemeArg<'a> = Option<&'a ()>;
 
-/// `text` with one space at the start of each line, as a scrolling code block has.
+/// `text` with one space at the start of each line, as a scrolling code block has. An empty `text` is one empty
+/// line, so that an empty code block has the height of a block with one line.
 pub(crate) fn pad_code_body(text: &str) -> String {
+  if text.is_empty() {
+    return " ".to_owned();
+  }
   let mut padded = String::with_capacity(text.len() + text.lines().count());
   for (i, line) in text.lines().enumerate() {
     if i > 0 {
@@ -1006,7 +1010,8 @@ mod syntect_code {
 
       let mut paint_job = (*cached.frozen_job).clone();
       let incomplete = &text[cached.frozen_len..];
-      if !incomplete.is_empty() {
+      // An empty block is one empty line, as `pad_code_body` makes it.
+      if !incomplete.is_empty() || text.is_empty() {
         let padded_tail = pad_unpadded_line_with_ending(incomplete);
         let _ = highlight_padded_line_into(
           syn_theme,
@@ -1090,7 +1095,8 @@ mod syntect_code {
     }
 
     let mut paint_job = frozen_job.clone();
-    if !incomplete.is_empty() {
+    // An empty block is one empty line, as `pad_code_body` makes it.
+    if !incomplete.is_empty() || text.is_empty() {
       let padded_tail = pad_unpadded_line_with_ending(incomplete);
       let _ =
         highlight_padded_line_into(syn_theme, &parse_state, &highlight_state, ss, &mut paint_job, &padded_tail, &font);
