@@ -14,6 +14,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ImageLoad::Link` shows a link to the image instead, as without the `images` feature, and a click on it
   opens the image. `ImageLoad::Text` shows the alt text as plain text, with no link to the image, which suits
   untrusted text. `ImageLoad` is non-exhaustive, so that a later version can add an answer. ([#57])
+- The `showcase` example and `examples/markdown/showcase.md`: one document, in numbered sections, with every
+  markdown construct that the crate renders, and controls for each option of the label, for the images, the
+  style and a stream of the document. `tests/showcase.rs` snapshots each section, renders each prefix of the
+  document as it streams, and checks that heal keeps the code blocks of each prefix.
 
 ### Changed
 

@@ -70,6 +70,10 @@ cargo run --example style        # The MarkdownStyle editor and the egui table s
 cargo run --example images --features images  # Images from URLs, and LinkHandler::load_image.
 ```
 
+`cargo run --example showcase` shows every markdown construct that the crate renders, in one numbered document
+([`examples/markdown/showcase.md`](examples/markdown/showcase.md)), with a control for each option of the
+label, and a stream that you can play, step and scrub. Add `--features images` to load its images.
+
 ## License
 
 egui_markdown is licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
