@@ -85,3 +85,13 @@ fn an_html_block_has_the_space_of_a_block_around_it() {
   assert!((painted.gap("A paragraph:", "<div>") - gap).abs() < 0.5, "the space above the HTML block");
   assert!((painted.gap("</div>", "Text after.") - gap).abs() < 0.5, "the space below the HTML block");
 }
+
+/// The paragraphs of a footnote have the space between two paragraphs, as on GitHub.
+#[test]
+fn the_paragraphs_of_a_footnote_have_the_space_between_paragraphs() {
+  let gap = paragraph_gap();
+  let painted = paint("Text[^a].\n\n[^a]: The first paragraph.\n\n    The second paragraph.\n", 400.0, false);
+  assert!(!painted.row("The first paragraph.").text.contains("second"), "the second paragraph starts a row");
+  let between = painted.gap("The first paragraph.", "The second paragraph.");
+  assert!((between - gap).abs() < 0.5, "the paragraphs are {between} apart, two paragraphs {gap}");
+}

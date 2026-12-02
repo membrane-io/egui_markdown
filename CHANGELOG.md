@@ -73,6 +73,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An HTML block, which shows as written, had no space above it, and its first line joined the row of the paragraph
   before it. Now it is a block of its own, with the space of a paragraph above and below it, as on GitHub.
   ([#NN])
+- The paragraphs of a footnote ran together on one row. Now each one starts a row, with the space between two
+  paragraphs above it. ([#NN])
 
 ## [0.2.0] - 2026-12-01
 

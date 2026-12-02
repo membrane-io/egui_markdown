@@ -869,14 +869,14 @@ fn ensure_newline(tokens: &mut Vec<Token<'_>>) {
 }
 
 /// Start a paragraph or an HTML block, in `item_depth` list items and `list_depth` lists.
-fn start_text_block(tokens: &mut Vec<Token<'_>>, item_depth: usize, list_depth: usize, in_footnote_def: bool) {
+fn start_text_block(tokens: &mut Vec<Token<'_>>, item_depth: usize, list_depth: usize) {
   let in_list_item = item_depth > 0;
   let after_header_in_list = in_list_item
     && tokens.last().is_some_and(|token| matches!(token, Token::Text { style, .. } if style.heading.is_some()));
 
   let last = tokens.last();
-  if matches!(last, Some(Token::ListMarker { .. })) || matches!(last, Some(Token::TaskListMarker { .. })) {
-    // The text of an item starts on the row of its marker.
+  if matches!(last, Some(Token::ListMarker { .. } | Token::TaskListMarker { .. } | Token::FootnoteDef { .. })) {
+    // The text of an item or of a footnote starts on the row of its marker or its label.
   } else if after_header_in_list {
     ensure_newline(tokens);
   } else if in_list_item {
@@ -884,7 +884,7 @@ fn start_text_block(tokens: &mut Vec<Token<'_>>, item_depth: usize, list_depth: 
     // sets that x.
     ensure_double_newline(tokens);
     tokens.push(Token::ListMarker { marker: CowStr::Borrowed(""), indent_level: list_depth });
-  } else if !in_footnote_def {
+  } else {
     ensure_double_newline(tokens);
   }
 }
@@ -936,8 +936,6 @@ fn parse_into<'s>(s: &'s str, tokens: &mut Vec<Token<'s>>) {
   let mut current_row: Vec<Vec<Token<'s>>> = Vec::new();
   let mut current_cell: Vec<Token<'s>> = Vec::new();
   let mut in_table_head = false;
-
-  let mut in_footnote_def = false;
 
   let is_last_token_list_marker =
     |tokens: &[Token]| -> bool { matches!(tokens.last(), Some(Token::ListMarker { .. })) };
@@ -1178,7 +1176,7 @@ fn parse_into<'s>(s: &'s str, tokens: &mut Vec<Token<'s>>) {
 
       Event::Start(tag) => match tag {
         // An HTML block shows as written, as a block of its own, like a paragraph.
-        Tag::Paragraph | Tag::HtmlBlock => start_text_block(tokens, item_depth, list_stack.len(), in_footnote_def),
+        Tag::Paragraph | Tag::HtmlBlock => start_text_block(tokens, item_depth, list_stack.len()),
         Tag::CodeBlock(code_block_kind) => {
           ensure_double_newline(tokens);
           if item_depth > 0 {
@@ -1282,7 +1280,6 @@ fn parse_into<'s>(s: &'s str, tokens: &mut Vec<Token<'s>>) {
           table_rows = Vec::new();
         }
         Tag::FootnoteDefinition(label) => {
-          in_footnote_def = true;
           ensure_double_newline(tokens);
           tokens.push(Token::FootnoteDef { label });
         }
@@ -1337,9 +1334,6 @@ fn parse_into<'s>(s: &'s str, tokens: &mut Vec<Token<'s>>) {
         }
         TagEnd::BlockQuote(_) => {
           tokens.push(Token::BlockquoteEnd);
-        }
-        TagEnd::FootnoteDefinition => {
-          in_footnote_def = false;
         }
         _ => {}
       },
