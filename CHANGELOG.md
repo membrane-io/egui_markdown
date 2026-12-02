@@ -15,6 +15,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   opens the image. `ImageLoad::Text` shows the alt text as plain text, with no link to the image, which suits
   untrusted text. `ImageLoad` is non-exhaustive, so that a later version can add an answer. ([#57])
 
+### Changed
+
+- The docs of `MarkdownLabel::map_job` say how a map that splits sections keeps the layout: it keeps the
+  empty sections that indent list items, keeps a section with a background in one piece, and splits only
+  where a word starts.
+
 ### Fixed
 
 - An empty fenced code block showed nothing, and a fenced block with only blank lines showed a thin strip. A
@@ -23,6 +29,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   list item with a closing fence in the item, so the fence shows one box. ([#56])
 - Heal did not find a fence that starts on the line of a list marker, as in `` - ```bash ``, and added a backtick
   to its code while it streamed. ([#56])
+- The fade of the `streaming` example no longer moves the text. A list item showed at the left edge, and
+  inline code was wider, until the text left the fade. The example fades in words instead of characters, so
+  that it keeps the kerning.
 
 ## [0.2.0] - 2026-12-01
 

@@ -611,6 +611,18 @@ impl<'a> MarkdownLabel<'a> {
   /// A map that hides the end of the text (alpha 0, as a reveal does) makes the label allocate only
   /// the rows that show. The hidden rows stay in the layout below the allocation, so the caller must
   /// draw nothing below the label until all of its text shows.
+  ///
+  /// A map that splits or rebuilds the sections must keep the layout of the job:
+  /// - Keep each section that holds no text, with its `leading_space` and `wrap_indent`. Such a section holds
+  ///   the indent of a list item, so a map that drops it moves the item to the left edge.
+  /// - Give the `leading_space` of a section to its first piece only, and its `wrap_indent` to each piece.
+  /// - Keep a section with a background, as inline code has, in one piece. Each piece of a split section takes
+  ///   the left and right `background_margin` in the layout, and paints its own corner radius and
+  ///   `background_stroke`.
+  /// - Split only where a word starts. egui shapes each section on its own, so a split inside a word drops the
+  ///   kerning between the two characters at the split.
+  ///
+  /// The `fade.rs` module of the `streaming` example fades in the newest words this way.
   pub fn map_job<F>(self, f: Option<F>) -> Self
   where
     F: for<'c> Fn(&'c Context, LayoutJob) -> LayoutJob + 'a,
