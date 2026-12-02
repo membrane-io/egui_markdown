@@ -5,7 +5,7 @@
 1. Clone the repository.
 2. Install Rust 1.95 or later, which egui 0.38 requires (`rustup update stable`).
 3. Run `cargo check` to verify your setup.
-4. Run `cargo run --example editor` to see the library render a document.
+4. Run `cargo run --example showcase` to see the library render every markdown construct that it supports.
 
 ## Code style
 
@@ -16,6 +16,18 @@ Read [ARCHITECTURE.md](ARCHITECTURE.md) before you change the layout or the cach
 - No comment banners or section headers.
 - No `.to_string()` inside a formatting macro such as `format!`, `println!`, or `tracing::info!`.
 - Keep `use` imports sorted.
+
+## Check a change, and report a bug
+
+`cargo run --example showcase` renders `examples/markdown/showcase.md`, which uses every markdown construct that
+the crate renders, with a control for each option of the label. Run it, with and without `--features images`,
+to check a change: try the widths, the wrap modes, the code block options and both themes, and play or scrub
+the stream with `heal` on. The source pane takes your own markdown.
+
+The sections of the document are numbered. When you report a bug, name the section and the options, for
+example: "showcase §13, the fence on the marker line, with `scroll_code_blocks` at a width of 320". When a bug
+needs markdown that the showcase does not have, add it to the right section, or add a section at the end, so
+that the numbers of the other sections stay the same. `tests/showcase.rs` snapshots each section.
 
 ## Before you submit
 
