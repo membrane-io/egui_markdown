@@ -141,9 +141,16 @@ pub trait LinkHandler {
   ///
   /// With the `images` feature, the label asks before it loads an image: an image in the text, in a table cell
   /// and in a link, and the `src` of an `<img>` tag. [`crate::MarkdownLabel::calculate_size`] asks too, since
-  /// it measures the image. `url` is the URL of the image, not the href of a link around it. It can be empty
-  /// while a reply streams: [`crate::heal`] gives `![alt](https://ex` an empty URL until the URL is complete.
-  /// Without the `images` feature, the label loads no image and does not call this method.
+  /// it measures the image. `url` is the URL of the image, not the href of a link around it. Without the
+  /// `images` feature, the label loads no image and does not call this method.
+  ///
+  /// While a reply streams, `url` can be empty or partial. [`crate::heal`] gives `![alt](https://ex` an empty
+  /// URL until the URL is complete. A reference-style image, such as `![alt][r]` with
+  /// `[r]: https://img.example/a.png` below it, has the URL of its definition, so the label asks about each part
+  /// of that URL as it streams: `h`, `ht`, and on to `https://img.example` and `https://img.example/a.p`. With
+  /// [`ImageLoad::Load`], the label loads each of them. A policy that allows a host should parse the URL and
+  /// compare its host, not match a prefix of the string: `https://img.example` is also a prefix of
+  /// `https://img.example.net/a.png`, whose host is another site.
   ///
   /// An image that the label does not load shows its alt text. When the alt text is empty, an image that is not
   /// in a link shows its URL:
@@ -181,6 +188,8 @@ pub trait LinkHandler {
   ///
   /// impl LinkHandler for AgentReply {
   ///   fn load_image(&self, url: &str) -> ImageLoad {
+  ///     // The app includes its images under the `bytes://` scheme, which no loader fetches from the network,
+  ///     // so a check of the scheme is enough. A check of a host parses the URL.
   ///     if self.load_remote || url.starts_with("bytes://") {
   ///       ImageLoad::Load
   ///     } else {

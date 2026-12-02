@@ -682,8 +682,9 @@ fn text_color(ctx: &Context, text: &str, handler: &dyn LinkHandler, wanted: &str
 }
 
 /// While a reply streams, `heal` gives an image an empty URL until its URL is complete, and the label asks the
-/// handler about the empty URL. `ImageLoad::Link` and `ImageLoad::Text` load no image at any point of the stream,
-/// and with `ImageLoad::Text`, no other method sees any URL.
+/// handler about the empty URL. A reference-style image has each part of its URL while its definition streams.
+/// `ImageLoad::Link` and `ImageLoad::Text` load no image at any point of the stream, and with `ImageLoad::Text`, no
+/// other method sees any URL.
 #[cfg(feature = "images")]
 #[test]
 fn a_streamed_image_loads_only_with_load() {
@@ -723,6 +724,25 @@ fn a_streamed_image_loads_only_with_load() {
     label(&healed, Some(&handler)).show(ui);
   });
   assert!(handler.asked.borrow().iter().any(String::is_empty), "{healed:?}: {:?}", handler.asked.borrow());
+
+  // A reference-style image has the URL of its definition, so the label asks about each part of the URL while the
+  // definition streams, such as `https://img.example`. With `ImageLoad::Load`, the label loads each part.
+  let full = format!("![alt][r]\n\n[r]: {REMOTE}");
+  for answer in [ImageLoad::Load, ImageLoad::Text] {
+    let (ctx, recorder) = recording_context();
+    let handler = Recording::new(answer);
+    for end in 0..=full.len() {
+      let healed = egui_markdown::heal(&full[..end]).into_owned();
+      frame(&ctx, 400.0, Vec::new(), |ui| {
+        label(&healed, Some(&handler)).show(ui);
+      });
+    }
+    let asked = handler.asked.borrow();
+    assert!(asked.iter().any(|url| url == "https://img.example"), "{answer:?}: {asked:?}");
+    assert!(asked.contains(&REMOTE.to_owned()), "{answer:?}: {asked:?}");
+    let partial = recorder.uris().contains(&"https://img.example".to_owned());
+    assert_eq!(partial, answer == ImageLoad::Load, "{answer:?}: {:?}", recorder.uris());
+  }
 }
 
 /// How a [`TextRecording`] shows a link.
