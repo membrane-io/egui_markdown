@@ -149,13 +149,15 @@ fn an_image_without_a_size_measures_as_it_shows() {
 }
 
 /// `calculate_size` measures the size that `show` gives a label that hugs its content, on each frame, also for an
-/// image narrower than the available width. On a later frame, the measure culls a block whose height it knows, and
-/// the block still counts at its own width, not at the available width.
+/// image narrower than the available width. On a later frame, the measure culls a block whose size it knows, and
+/// the block still counts at its own width, not at the available width. The image has loaded before the first
+/// frame: `calculate_size` sees an image load only when `show` shows it, a frame late.
 ///
 /// `calculate_size` measures the width of the content also for a label that does not hug its content. That label
-/// shows its text as wide as the available width, but an image or a table at its own width.
+/// shows its text as wide as the available width, but an image at its own width. `size_and_culling.rs` checks a
+/// table, without the `images` feature.
 #[test]
-fn calculate_size_measures_the_width_of_a_narrow_block_on_each_frame() {
+fn calculate_size_measures_the_width_of_a_narrow_loaded_image() {
   let ctx = image_context(1.0);
   // Each text, and whether it has a paragraph.
   #[allow(unused_mut)]
@@ -163,8 +165,6 @@ fn calculate_size_measures_the_width_of_a_narrow_block_on_each_frame() {
     (format!("![photo]({PHOTO})"), false),
     (format!(r#"<img src="{PHOTO}" width="80">"#), false),
     (format!("Intro.\n\n![photo]({PHOTO})\n\nOutro."), true),
-    ("| a | b |\n|---|---|\n| 1 | 2 |".to_owned(), false),
-    ("Intro.\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\nOutro.".to_owned(), true),
   ];
   #[cfg(feature = "svg")]
   {
