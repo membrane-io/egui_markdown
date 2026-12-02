@@ -20,6 +20,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The docs of `MarkdownLabel::map_job` say how a map that splits sections keeps the layout: it keeps the
   empty sections that indent list items, keeps a section with a background or with right-to-left text in one
   piece, and splits only where a word starts. ([#58])
+- The fade of the `streaming` example no longer moves the text, a fix to the example and not to the crate. A list
+  item showed at the left edge, and inline code was wider, until the text left the fade. The example fades in
+  words instead of characters, so that it keeps the kerning, and the fade finishes after the last character
+  instead of stopping at once. ([#58])
 
 ### Fixed
 
@@ -29,9 +33,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   list item with a closing fence in the item, so the fence shows one box. ([#56])
 - Heal did not find a fence that starts on the line of a list marker, as in `` - ```bash ``, and added a backtick
   to its code while it streamed. ([#56])
-- The fade of the `streaming` example no longer moves the text. A list item showed at the left edge, and
-  inline code was wider, until the text left the fade. The example fades in words instead of characters, so
-  that it keeps the kerning, and the fade finishes after the last character instead of stopping at once. ([#58])
 
 ## [0.2.0] - 2026-12-01
 
