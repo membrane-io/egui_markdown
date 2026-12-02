@@ -31,9 +31,13 @@ pub(crate) fn shows_as_text(handler: Option<&dyn LinkHandler>, url: &str, link: 
 /// size of its texture. Until the image loads, a side that the tag does not give is
 /// [`LOADING_SIDE`], or the side that the tag gives. A wider image shrinks to `max_width` and keeps its
 /// aspect ratio.
-pub(crate) fn image_size(ui: &Ui, url: &str, width: Option<u16>, height: Option<u16>, max_width: f32) -> Vec2 {
-  let source = source_size(ui, url, max_width).ok().flatten();
-  let size = match (width.map(f32::from), height.map(f32::from), source) {
+///
+/// Also return whether the size changes when the image loads: the image loads, and the tag does not give both
+/// sides. A label must not keep that size for a block that it culls.
+pub(crate) fn image_size(ui: &Ui, url: &str, width: Option<u16>, height: Option<u16>, max_width: f32) -> (Vec2, bool) {
+  let source = source_size(ui, url, max_width);
+  let loading = matches!(source, Ok(None)) && (width.is_none() || height.is_none());
+  let size = match (width.map(f32::from), height.map(f32::from), source.ok().flatten()) {
     (Some(width), Some(height), _) => Vec2::new(width, height),
     (Some(width), None, Some(source)) => Vec2::new(width, width * source.y / source.x),
     (None, Some(height), Some(source)) => Vec2::new(height * source.x / source.y, height),
@@ -41,11 +45,8 @@ pub(crate) fn image_size(ui: &Ui, url: &str, width: Option<u16>, height: Option<
     (Some(side), None, None) | (None, Some(side), None) => Vec2::splat(side),
     (None, None, None) => Vec2::splat(LOADING_SIDE),
   };
-  if size.x > max_width && max_width > 0.0 {
-    size * (max_width / size.x)
-  } else {
-    size
-  }
+  let size = if size.x > max_width && max_width > 0.0 { size * (max_width / size.x) } else { size };
+  (size, loading)
 }
 
 /// Whether the image at `url` failed to load. An image that loads, or that has loaded, did not fail.

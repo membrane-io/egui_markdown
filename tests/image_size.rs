@@ -151,7 +151,7 @@ fn an_image_without_a_size_measures_as_it_shows() {
 /// `calculate_size` measures the size that `show` gives a label that hugs its content, on each frame, also for an
 /// image narrower than the available width. On a later frame, the measure culls a block whose size it knows, and
 /// the block still counts at its own width, not at the available width. The image has loaded before the first
-/// frame: `calculate_size` sees an image load only when `show` shows it, a frame late.
+/// frame.
 ///
 /// `calculate_size` measures the width of the content also for a label that does not hug its content. That label
 /// shows its text as wide as the available width, but an image at its own width. `size_and_culling.rs` checks a
@@ -287,6 +287,45 @@ fn a_loading_image_left_of_the_view_loads() {
   }
   assert_eq!(heights[0], heights[2], "the image loads: {heights:?}");
   assert_eq!(heights[4], heights[0] - 24.0 + 100.0, "the image loaded: {heights:?}");
+}
+
+/// An image that starts to load and then scrolls below the view, as in a streamed reply that the user scrolled
+/// up from, takes its size when it loads, in a block and in a table cell. The label does not keep the height of
+/// its spinner until the image scrolls back into the view, and `calculate_size` measures the same height.
+#[test]
+fn a_loading_image_below_the_view_takes_its_size_when_it_loads() {
+  let texts = ["Intro.\n\n![late](late://a.png)\n\nOutro.", "Intro.\n\n| Image |\n| --- |\n| ![late](late://a.png) |"];
+  for text in texts {
+    let ctx = image_context(1.0);
+    let loader = std::sync::Arc::new(LateLoader::default());
+    ctx.add_image_loader(loader.clone());
+    let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(600.0, 400.0));
+    let mut heights = Vec::new();
+    for frame in 0..6 {
+      if frame == 3 {
+        loader.ready.store(true, std::sync::atomic::Ordering::Relaxed);
+      }
+      // On the first frame the image is in the view and starts to load. Then the view scrolls up, above it.
+      let offset = if frame == 0 { 1000.0 } else { 0.0 };
+      let (mut shown, mut measured) = (0.0, 0.0);
+      let mut output = ctx.run_ui(RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+        let mut child = ui.new_child(UiBuilder::new().max_rect(screen));
+        egui::ScrollArea::vertical().max_height(400.0).vertical_scroll_offset(offset).show(&mut child, |ui| {
+          ui.add_space(1000.0);
+          let label = MarkdownLabel::new(Id::NULL.with("below"), text);
+          measured = label.calculate_size(ui).y;
+          shown = label.show(ui).response.rect.height();
+        });
+      });
+      output.textures_delta.clear();
+      heights.push((shown, measured));
+    }
+    let (loading, _) = heights[0];
+    for (frame, &(shown, measured)) in heights.iter().enumerate() {
+      let expected = if frame < 3 { loading } else { loading - 24.0 + 100.0 };
+      assert_eq!((shown, measured), (expected, expected), "{text:?}, frame {frame}: {heights:?}");
+    }
+  }
 }
 
 /// An image that fails to load shows its alt text after a warning sign, wider than the square of a loading image,

@@ -54,6 +54,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the text of a label that does not hug its content, as wide as the available width, so a button or a chip sized
   from it was too wide. In a label that hugs its content, an image or a table outside the view also took the
   available width. Now each takes the width that it shows at. ([#59])
+- An image without a size that was outside the view when it finished loading, in a block or in a table cell, kept
+  the height of its loading square until it scrolled into the view, as in a streamed reply that the user scrolled
+  up from. The label and the scroll bar were too short, and jumped when the image came into the view, and
+  `calculate_size` measured the same wrong height. Now the label does not cull a block with an image that loads,
+  and the image takes its size when it loads.
 
 ## [0.2.0] - 2026-12-01
 
