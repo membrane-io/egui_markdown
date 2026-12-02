@@ -113,11 +113,17 @@ fn substr<'s>(s: &CowStr<'s>, range: Range<usize>) -> CowStr<'s> {
 
 /// The language of a fence with the info string `info`: its first word, as on GitHub, which a comma also ends, as in
 /// the `rust,ignore` of rustdoc. The words after it, such as `ignore` or `title="main.rs"`, are attributes. `None`
-/// when the info string starts with neither.
+/// when the info string starts with neither. A word ends at whitespace as CommonMark has it, which is ASCII.
 fn code_language<'s>(info: &CowStr<'s>) -> Option<CowStr<'s>> {
-  let start = info.len() - info.trim_start().len();
-  let len = info[start..].find(|c: char| c.is_whitespace() || c == ',').unwrap_or(info.len() - start);
+  let start = info.len() - info.trim_start_matches(is_ascii_whitespace).len();
+  let len = info[start..].find(|c: char| is_ascii_whitespace(c) || c == ',').unwrap_or(info.len() - start);
   (len > 0).then(|| substr(info, start..start + len))
+}
+
+/// Whether `c` is whitespace for CommonMark and pulldown-cmark: a space, a tab, a line feed, a vertical tab, a form
+/// feed or a carriage return. `char::is_ascii_whitespace` leaves out the vertical tab.
+fn is_ascii_whitespace(c: char) -> bool {
+  c == ' ' || ('\t'..='\r').contains(&c)
 }
 
 /// Append the tokens of the raw HTML `html` to `tokens`.
@@ -1495,8 +1501,7 @@ struct Label {
 
 impl Label {
   fn new(footnote: bool, name: &str) -> Self {
-    // The ASCII whitespace of pulldown-cmark, which has the vertical tab that `char::is_ascii_whitespace` leaves out.
-    let words = name.split(|c: char| c == ' ' || ('\t'..='\r').contains(&c)).filter(|word| !word.is_empty());
+    let words = name.split(is_ascii_whitespace).filter(|word| !word.is_empty());
     Self { footnote, name: UniCase::new(words.collect::<Vec<_>>().join(" ")) }
   }
 }
@@ -2223,6 +2228,9 @@ mod tests {
     assert_eq!(language("```c++ x\nx\n```"), vec![Some("c++".to_owned())]);
     assert_eq!(language("```\nx\n```"), vec![None]);
     assert_eq!(language("```,ignore\nx\n```"), vec![None]);
+    // CommonMark's whitespace is ASCII, so a no-break space is part of the word.
+    assert_eq!(language("```rust\u{a0}x y\nx\n```"), vec![Some("rust\u{a0}x".to_owned())]);
+    assert_eq!(language("```rust\u{b}ignore\nx\n```"), rust);
   }
 
   /// pulldown-cmark gives no text for a fence with no lines, so the end of the block gives its token.
