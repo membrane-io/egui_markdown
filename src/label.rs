@@ -622,11 +622,19 @@ impl<'a> MarkdownLabel<'a> {
   ///   fields of a piece, as a fade of the background color does, paints its own corners and stroke.
   /// - Split only where a word starts. egui shapes each section on its own, so a split inside a word drops the
   ///   kerning between the two characters at the split.
-  /// - Keep a section with right-to-left text, as Hebrew and Arabic have, in one piece. egui has no bidi: it
-  ///   places the sections from left to right, and shapes each one in the direction of its first letter. A piece
-  ///   that starts with a right-to-left word reverses the order of its glyphs.
+  /// - Keep a section in one piece when a split would change the script that egui guesses for a piece. egui
+  ///   shapes each line of a section in runs of one font, and guesses the script of each run from its first
+  ///   character with a script, which skips spaces, digits, punctuation and combining marks. The script gives the
+  ///   direction and the shaper. So a piece that starts with a word in another script than its section shapes
+  ///   differently: a right-to-left word, as Hebrew and Arabic have, reverses the order of its glyphs, and a
+  ///   Devanagari or Khmer word after Latin text moves its marks when one font draws both, as a font for many
+  ///   scripts, or the missing glyphs of the primary font, do. A map that checks only for right-to-left text still
+  ///   changes such words.
+  /// - Keep a section with right-to-left text in one piece, even when it holds one script. egui has no bidi, and
+  ///   places the pieces from left to right, so a split reverses the order of the right-to-left words.
   ///
-  /// These rules assume that egui lays out the rows from left to right, as egui 0.38 does.
+  /// These rules hold for egui 0.38, which places the sections of a row from left to right and has no bidi. Check
+  /// them again when egui changes how it lays out text.
   ///
   /// The `fade.rs` module of the `streaming` example fades in the newest words this way.
   pub fn map_job<F>(self, f: Option<F>) -> Self

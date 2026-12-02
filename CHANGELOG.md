@@ -18,8 +18,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - The docs of `MarkdownLabel::map_job` say how a map that splits sections keeps the layout: it keeps the
-  empty sections that indent list items, keeps a section with a background or with right-to-left text in one
-  piece, and splits only where a word starts. ([#58])
+  empty sections that indent list items, keeps in one piece a section with a background, with right-to-left
+  text, or where a split changes the script that egui guesses for a piece, and splits only where a word starts.
+  ([#58])
 - The fade of the `streaming` example no longer moves the text, a fix to the example and not to the crate. A list
   item showed at the left edge, and inline code was wider, until the text left the fade. The example fades in
   words instead of characters, so that it keeps the kerning, and the fade finishes after the last character
