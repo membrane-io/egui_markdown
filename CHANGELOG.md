@@ -7,13 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-03
+
+This release fixes the layout of many blocks, and in a few places it changes what `parse()` gives and how the
+label calls a `LinkHandler`: the tokens of a formatted link, of a code block's info string, and of some lists,
+listed under Changed, and the `Ui` of `LinkHandler::paint_inline_widget` and the `valign` of a link from
+`LinkHandler::layout_link`, listed under Fixed. An app that only shows a `MarkdownLabel` needs no change, but
+its layout changes where a fix applies.
+
 ### Added
 
-- `LinkHandler::load_image` and `ImageLoad`, which decide which image URLs a label loads, for example to
-  block remote images in the reply of an agent. `ImageLoad::Load`, the default, loads the image.
-  `ImageLoad::Link` shows a link to the image instead, as without the `images` feature, and a click on it
-  opens the image. `ImageLoad::Text` shows the alt text as plain text, with no link to the image, which suits
-  untrusted text. `ImageLoad` is non-exhaustive, so that a later version can add an answer. ([#57])
+- `LinkHandler::load_image` and `ImageLoad`, which decide which image URLs a label loads, for example to block
+  remote images in the reply of an agent. `ImageLoad::Load`, the default, loads the image. `ImageLoad::Link`
+  shows a link to the image instead, as without the `images` feature, and a click on it opens the image.
+  `ImageLoad::Text` shows the alt text as plain text, with no link to the image, which suits untrusted text.
+  `ImageLoad` is non-exhaustive, so that a later version can add an answer. ([#57])
 - The `showcase` example and `examples/markdown/showcase.md`: one document, in numbered sections, with every
   markdown construct that the crate renders, and controls for each option of the label, for the images, the
   style and a stream of the document. `tests/showcase.rs` snapshots each section, and the sections that wrap the
@@ -22,49 +30,48 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- The docs of `MarkdownLabel::map_job` say how a map that splits sections keeps the layout: it keeps the
-  empty sections that indent list items, keeps in one piece a section with a background, with right-to-left
-  text, or where a split changes the script that egui guesses for a piece, and splits only where a word starts.
-  ([#58])
-- The fade of the `streaming` example no longer moves the text, a fix to the example and not to the crate. A list
-  item showed at the left edge, and inline code was wider, until the text left the fade. The example fades in
-  words instead of characters, so that it keeps the kerning, and the fade finishes after the last character
+- The docs of `MarkdownLabel::map_job` say how a map that splits sections keeps the layout: it keeps the empty
+  sections that indent list items, keeps in one piece a section with a background, with right-to-left text, or
+  where a split changes the script that egui guesses for a piece, and splits only where a word starts. ([#58])
+- The fade of the `streaming` example no longer moves the text, a fix to the example and not to the crate. A
+  list item showed at the left edge, and inline code was wider, until the text left the fade. The example fades
+  in words instead of characters, so that it keeps the kerning, and the fade finishes after the last character
   instead of stopping at once. ([#58])
-- An image without a size no longer stretches to fill the available width. It shows at its natural size, as in
-  a browser, and shrinks only to the available width. ([#59])
+- An image without a size no longer stretches to fill the available width. It shows at its natural size, as in a
+  browser, and shrinks only to the available width. ([#59])
 - `parse()` gives a `Token::Link` for each run of the text of a link with one style, so `[**bold** text](url)`
   gives a token for `bold` and one for ` text`, each with its own `TokenStyle`, where it gave one token with the
   text `bold text` and the style around the link. Outside a table, two links next to each other have an empty
   `Token::Text` between them, so that the tokens of one link are the link tokens next to each other. The
-  `LinkHandler` still sees each link once, with its whole text, and with the font of the text around the link, in
-  bold when bold covers all its text and the app registers a bold font. Inline code and strikethrough in the link
-  do not reach the handler. ([#67])
-- A block outside the view with an image that loads is culled again, at the size that it has while the image
-  loads. The label asks for the image on each frame, and lays out the block once the image has loaded or failed.
-  It laid out the block on each frame until the image loaded, which egui's HTTP loader gives up on after 30
-  seconds: a frame with 500 tables below the view, each with an image that does not load, took 2.7 ms where it
-  now takes 0.16 ms. ([#65])
+  `LinkHandler` still sees each link once, with its whole text, and with the font of the text around the link,
+  in bold when bold covers all its text and the app registers a bold font. Inline code and strikethrough in the
+  link do not reach the handler. ([#67])
 - A streamed reply with a footnote, a link reference definition, or a line that starts with `<` no longer makes
   each later frame parse the whole text. The incremental parse now starts again after an HTML block once the
   block ends, after a link reference definition, and after a footnote definition once no later text uses its
   label. On a reply of 16 KB with a footnote near its start, a frame took 80 µs on average to heal and parse,
   and 150 µs near the end, and now takes 3 to 4 µs, as without the footnote. ([#66])
 - `Token::CodeBlock::language` is the first word of the info string of the fence, up to ASCII whitespace or a
-  comma, and no longer the whole info string, so `parse` no longer gives the words after the language, such as
-  the `ignore` of `` ```rust ignore ``. ([#66])
+  comma, as on GitHub and in rustdoc, and no longer the whole info string, so `parse` no longer gives the words
+  after the language. A fence such as `` ```rust ignore `` or `` ```rust,ignore `` had no syntax colors, and
+  `MarkdownLabel::code_block_buttons` got `rust ignore` as its language. ([#66])
+- `parse()` gives other tokens for some lists and blocks: the `ListMarker` of an ordered list with `)`
+  delimiters ends with `)`, a loose list, an HTML block and each paragraph of a footnote after the first have a
+  `Newline` before them, and a quote in a list item has other `ListMarker` and `Newline` tokens around its
+  `BlockquoteStart`. ([#67])
 
 ### Fixed
 
 - An empty fenced code block showed nothing, and a fenced block with only blank lines showed a thin strip. A
   streamed fence showed nothing until its first code character. Now an empty code block is an empty box with the
-  height of a block with one line, as on GitHub, from the moment its fence opens. Heal closes a streamed fence in a
-  list item with a closing fence in the item, so the fence shows one box. ([#56])
-- Heal did not find a fence that starts on the line of a list marker, as in `` - ```bash ``, and added a backtick
-  to its code while it streamed. ([#56])
+  height of a block with one line, as on GitHub, from the moment its fence opens. Heal closes a streamed fence
+  in a list item with a closing fence in the item, so the fence shows one box. ([#56])
+- Heal did not find a fence that starts on the line of a list marker, as in `` - ```bash ``, and added a
+  backtick to its code while it streamed. ([#56])
 - A code block has the same space above and below it with `scroll_code_blocks` on and off: the space that the
   label puts between two blocks, such as between a paragraph and a table. Without `scroll_code_blocks`, two code
-  blocks next to each other were 5 points apart, and a code block was 11 points from text, where a scrolling code
-  block was 12 points from both. A code block without `scroll_code_blocks` now follows
+  blocks next to each other were 5 points apart, and a code block was 11 points from text, where a scrolling
+  code block was 12 points from both. A code block without `scroll_code_blocks` now follows
   `MarkdownStyle::block_spacing` and the y of `Spacing::item_spacing`, as a scrolling one does, so with a larger
   `block_spacing` the space grows by more than 1 point: with a `block_spacing` of 40, a code block is 44 points
   from text, where it was 11. ([#61])
@@ -84,55 +91,52 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   indent of a wrapped row, or on text just before a link on it, opened the link, and a click on the end of the
   link did nothing. They now line up with their text. A pointer between two letters of a link no longer falls
   through it. ([#63])
-- An image without a size that was outside the view when it finished loading, in a block or in a table cell, kept
-  the height of its loading square until it scrolled into the view, as in a streamed reply that the user scrolled
-  up from. The label and the scroll bar were too short, and jumped when the image came into the view, and
-  `calculate_size` measured the same wrong height. Now the image takes its size when it loads, also outside the
-  view. ([#64])
-- A paragraph with an inline widget, such as a status badge, had the item spacing of its parent `Ui` after it for each
-  widget, but only while it was in the view. Outside the view it kept the height of its text, so from the second
-  frame a label that culled was shorter than one that culled nothing, by 12 points for the showcase, and
-  `calculate_size` then measured the shorter height. The label now paints an inline widget in a child `Ui` that
-  allocates no space, so the paragraph has the height of its text, in and out of the view. A
+- An image without a size that was outside the view when it finished loading, in a block or in a table cell,
+  kept the height of its loading square until it scrolled into the view, as in a streamed reply that the user
+  scrolled up from. The label and the scroll bar were too short, and jumped when the image came into the view,
+  and `calculate_size` measured the same wrong height. Now the image takes its size when it loads, also outside
+  the view. ([#64])
+- A paragraph with an inline widget, such as a status badge, had the item spacing of its parent `Ui` after it
+  for each widget, but only while it was in the view. Outside the view it kept the height of its text, so from
+  the second frame a label that culled was shorter than one that culled nothing, by 12 points for the showcase,
+  and `calculate_size` then measured the shorter height. The label now paints an inline widget in a child `Ui`
+  that allocates no space, so the paragraph has the height of its text, in and out of the view. A
   `LinkHandler::paint_inline_widget` that allocates space in its `Ui` no longer makes the label taller. ([#65])
-- An image that failed to load, which shows its alt text, took the available height of egui's default fit, so below
-  the view in a scroll area it was 0 high, and its height depended on where it was. It now has the size of its
-  alt text in and out of the view, as a loaded image has its own size. ([#65])
-- An HTML block, which shows as written, had no space above it, and its first line joined the row of the paragraph
-  before it. Now it is a block of its own, with the space of a paragraph above and below it, as on GitHub.
-  ([#67])
+- An image that failed to load, which shows its alt text, took the available height of egui's default fit, so
+  below the view in a scroll area it was 0 high, and its height depended on where it was. It now has the size of
+  its alt text in and out of the view, as a loaded image has its own size. ([#65])
+- An HTML block, which shows as written, had no space above it, and its first line joined the row of the
+  paragraph before it. Now it is a block of its own, with the space of a paragraph above and below it, as on
+  GitHub. ([#67])
 - The paragraphs of a footnote ran together on one row. Now each one starts a row, with the space between two
   paragraphs above it. ([#67])
 - The rows that a task list item wraps onto started under its box, not under its text. ([#67])
-- A quote in a list item had its bar at the left edge of the list, and its text and its code blocks at the x of the
-  item text past the bar. Now the quote starts at the x of the item text, as on GitHub, and a list or a code block
-  in it lays out from the edge of the quote. ([#67])
-- A quote or a code block on the line of a list marker, as in `- > quote` or `` - ```bash ``, put the bullet on a
-  row of its own above the block. Now the bullet is on the row of the first line of the block, left of the block,
-  as on GitHub. ([#67])
-- An ordered list with `)` delimiters, as in `1)`, showed `1.`. Now its markers keep the delimiter of the source.
-  ([#67])
+- A quote in a list item had its bar at the left edge of the list, and its text and its code blocks at the x of
+  the item text past the bar. Now the quote starts at the x of the item text, as on GitHub, and a list or a code
+  block in it lays out from the edge of the quote. ([#67])
+- A quote or a code block on the line of a list marker, as in `- > quote` or `` - ```bash ``, put the bullet on
+  a row of its own above the block. Now the bullet is on the row of the first line of the block, left of the
+  block, as on GitHub. ([#67])
+- An ordered list with `)` delimiters, as in `1)`, showed `1.`. Now its markers keep the delimiter of the
+  source. ([#67])
 - A loose list, with a blank line between its items, showed its items as close as the items of a tight list. Now
   each item of a loose list has the space between two paragraphs above it, as on GitHub. ([#67])
-- The formatting in the text of a link, as in ``[**bold** and `code`](url)``, was lost, and the link showed as plain
-  link text. Now each formatted run of the link keeps its style, as on GitHub: italic, strikethrough, inline code,
-  and bold where the app registers a bold font. A hover on any run underlines the whole link, and a click on any
-  run opens it, with the text of the whole link. A link that the `LinkHandler` takes over, as a widget or with
-  `layout_link`, reaches the handler once with its whole text, and shows without formatting. A link in a table
-  cell still shows no formatting. ([#67])
-- Heal did not find a fence in a quote, as in `` > ```rust ``. While the reply streamed, the code block went away
-  when its fence arrived, and each line of its code showed a backtick at its end. Heal now follows quotes, nested
-  quotes and list items in quotes, and closes the fence with the quote markers of its opening line. ([#66])
-- The language of a code block was its whole info string, so a fence such as `` ```rust ignore `` or
-  `` ```rust,ignore `` had no syntax colors, and `MarkdownLabel::code_block_buttons` got `rust ignore` as the
-  language. The language is now the first word of the info string, as on GitHub, up to whitespace or a comma, as
-  in rustdoc. ([#66])
+- The formatting in the text of a link, as in ``[**bold** and `code`](url)``, was lost, and the link showed as
+  plain link text. Now each formatted run of the link keeps its style, as on GitHub: italic, strikethrough,
+  inline code, and bold where the app registers a bold font. A hover on any run underlines the whole link, and a
+  click on any run opens it, with the text of the whole link. A link that the `LinkHandler` takes over, as a
+  widget or with `layout_link`, reaches the handler once with its whole text, and shows without formatting. A
+  link in a table cell still shows no formatting. ([#67])
+- Heal did not find a fence in a quote, as in `` > ```rust ``. While the reply streamed, the code block went
+  away when its fence arrived, and each line of its code showed a backtick at its end. Heal now follows quotes,
+  nested quotes and list items in quotes, and closes the fence with the quote markers of its opening line.
+  ([#66])
 - Heal took a run of backticks or tildes with a tab or a no-break space after it as the closing fence of a code
   block, where pulldown-cmark takes the run as code. While the code block streamed, heal could add an inline
   closer, such as a backtick, to its code. ([#66])
-- The incremental parse of a streamed reply could differ from a full parse of the same text, and the label showed
-  a later paragraph as text where it was code, or code where it was text, until the reply changed: after a
-  closing fence with a tab or a no-break space after it, after a line that ends with a lone `\r`, and after a
+- The incremental parse of a streamed reply could differ from a full parse of the same text, and the label
+  showed a later paragraph as text where it was code, or code where it was text, until the reply changed: after
+  a closing fence with a tab or a no-break space after it, after a line that ends with a lone `\r`, and after a
   fence on a list marker that cannot interrupt a paragraph, as in `` Text\n2. ``` ``. The incremental parse now
   starts again only where pulldown-cmark starts a block. ([#66])
 
@@ -360,6 +364,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Two examples: `simple` (editor + rendered output), `advanced` (style editor, custom link handlers, inline widgets, streaming simulation).
 
 [Unreleased]: https://github.com/membrane-io/egui_markdown/commits/main
+[0.2.1]: https://crates.io/crates/egui_markdown/0.2.1
 [0.2.0]: https://crates.io/crates/egui_markdown/0.2.0
 [0.1.0]: https://crates.io/crates/egui_markdown/0.1.0
 [#1]: https://github.com/membrane-io/egui_markdown/pull/1
