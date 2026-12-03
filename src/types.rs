@@ -20,7 +20,9 @@ pub enum Token<'s> {
   CodeBlock {
     /// The code content.
     text: CowStr<'s>,
-    /// The language hint, such as `"rust"`, when the fence gives one.
+    /// The language hint, such as `"rust"`, when the fence gives one: the first word of the info string of the
+    /// fence, up to whitespace or a comma, so `rust ignore` and `rust,ignore` give `"rust"`. [`parse`](crate::parse)
+    /// keeps no other word of the info string.
     language: Option<CowStr<'s>>,
   },
   /// A run of the text of a link, with the URL and the optional title of the link. A link gives a token for each

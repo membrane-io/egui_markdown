@@ -1,9 +1,11 @@
 //! The CommonMark parser, and [`heal`] for incomplete text.
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::ops::Range;
 
-use pulldown_cmark::{CowStr, Event, Options, Parser, Tag, TagEnd, TextMergeWithOffset};
+use pulldown_cmark::{BrokenLink, CowStr, Event, LinkType, Options, Parser, Tag, TagEnd, TextMergeWithOffset};
+use unicase::UniCase;
 
 use crate::types::{Alignment, ImageLink, Markdown, TableData, Token, TokenStyle};
 
@@ -149,6 +151,21 @@ fn substr<'s>(s: &CowStr<'s>, range: Range<usize>) -> CowStr<'s> {
     CowStr::Borrowed(s) => CowStr::Borrowed(&s[range]),
     s => CowStr::Boxed(s[range].into()),
   }
+}
+
+/// The language of a fence with the info string `info`: its first word, as on GitHub, which a comma also ends, as in
+/// the `rust,ignore` of rustdoc. The words after it, such as `ignore` or `title="main.rs"`, are attributes. `None`
+/// when the info string starts with neither. A word ends at whitespace as CommonMark has it, which is ASCII.
+fn code_language<'s>(info: &CowStr<'s>) -> Option<CowStr<'s>> {
+  let start = info.len() - info.trim_start_matches(is_ascii_whitespace).len();
+  let len = info[start..].find(|c: char| is_ascii_whitespace(c) || c == ',').unwrap_or(info.len() - start);
+  (len > 0).then(|| substr(info, start..start + len))
+}
+
+/// Whether `c` is whitespace for CommonMark and pulldown-cmark: a space, a tab, a line feed, a vertical tab, a form
+/// feed or a carriage return. `char::is_ascii_whitespace` leaves out the vertical tab.
+fn is_ascii_whitespace(c: char) -> bool {
+  c == ' ' || ('\t'..='\r').contains(&c)
 }
 
 /// Append the tokens of the raw HTML `html` to `tokens`.
@@ -325,14 +342,14 @@ pub fn heal(s: &str) -> Cow<'_, str> {
   }
   if let Some(fence) = fences.open {
     // Only a run of the same character, at least as long as the opener, closes a fence. The run gets the indent
-    // of the opener, with spaces for its list markers, because a run in the first column ends a list item that holds
-    // the fence.
+    // and the quote markers of the opener, with spaces for its list markers, because a run in the first column ends
+    // a list item or a quote that holds the fence.
     let mut healed = String::with_capacity(s.len() + fence.indent.len() + fence.len + 1);
     healed.push_str(s);
     if !s.ends_with('\n') {
       healed.push('\n');
     }
-    healed.extend(fence.indent.chars().map(|c| if c == '\t' { '\t' } else { ' ' }));
+    healed.extend(fence.indent.chars().map(|c| if matches!(c, '\t' | '>') { c } else { ' ' }));
     healed.extend(std::iter::repeat_n(fence.marker, fence.len));
     return Cow::Owned(healed);
   }
@@ -358,37 +375,47 @@ pub fn heal(s: &str) -> Cow<'_, str> {
 struct Fence<'s> {
   marker: char,
   len: usize,
-  /// The text of the line before the run: whitespace, and the markers of the list items that start on the line.
+  /// The text of the line before the run: whitespace, and the markers of the quotes and the list items that hold
+  /// the fence.
   indent: &'s str,
-  /// The content column of the list item that holds the fence, or 0 outside a list.
-  container: usize,
+}
+
+/// A block that holds the lines after it while each line starts with its marker or indent.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Container {
+  /// A block quote, whose lines start with `>`.
+  Quote,
+  /// A list item, whose lines are indented by this many columns past the content of the container around it.
+  Item(usize),
 }
 
 /// The fences of a text, one line at a time.
 ///
-/// The scan follows list items by column, and it differs from pulldown-cmark in these places:
+/// The scan follows quotes and list items as CommonMark does, by their markers and columns, and it differs from
+/// pulldown-cmark in these places:
 ///
-/// - A lazy line of a paragraph does not end its list item, but the scan takes it as the end. A fence later in the
-///   item can then look like indented code, and so can a fence in a footnote definition, because the scan does not
-///   know footnotes. While such a fence streams, the inline heal can add a closer, such as a backtick for the run of
-///   the fence, inside the code. The same happens to an indented code block that starts with a run of backticks.
-///   0.2.0 took these runs as fences and added no backtick.
+/// - A lazy line of a paragraph does not end its list item or quote, but the scan takes it as the end. A fence later
+///   in the item can then look like indented code, and so can a fence in a footnote definition, because the scan does
+///   not know footnotes. While such a fence streams, the inline heal can add a closer, such as a backtick for the run
+///   of the fence, inside the code. The same happens to an indented code block that starts with a run of backticks.
+///   0.2.0 took these runs as fences and added no backtick. A fence in a quote after a lazy line has the quote marker
+///   on its line, so the scan finds it.
 /// - A list marker that cannot interrupt a paragraph, as in `` Text\n2. ``` ``, still opens an item, so the line
 ///   shows an empty code block until the next line arrives.
 /// - A thematic break made of list markers, such as `- - -`, opens list items, so a run indented 4 columns below it
 ///   opens a fence.
 /// - A line that starts an inline code span after a list marker, such as `` - ```x``` ``, is a fence until its
 ///   closing run arrives, so it shows an empty code block for a few frames.
-/// - A list item with a content column of 64 or more has no bit, so the scan takes the lines after its first line as
-///   outside it.
 /// - A run in an HTML block, as in `` <div>\n``` ``, opens a fence, so heal adds a closing fence, which shows as an
 ///   empty code block also when the reply is complete.
-#[derive(Clone, Copy, Default)]
+/// - A lone `\r` ends a line for pulldown-cmark, but not for the scan, which splits lines as `str::lines` does. A
+///   `\r` at the end of the text, as when a chunk ends inside a `\r\n`, does end the line.
+#[derive(Clone, Default)]
 struct FenceScan<'s> {
   /// The open fence.
   open: Option<Fence<'s>>,
-  /// A bit for the content column of each list item that the next line can be in. Columns from 64 on have no bit.
-  items: u64,
+  /// The quotes and list items that the next line can be in, outermost first. An open fence is in all of them.
+  containers: Vec<Container>,
 }
 
 impl<'s> FenceScan<'s> {
@@ -398,44 +425,73 @@ impl<'s> FenceScan<'s> {
   /// after its run. It closes with a run of the same character that is at least as long, with nothing
   /// after it. So a backtick run inside a tilde fence, or a short run inside a long fence, is code.
   ///
-  /// A run can open a fence after the markers of list items. A run indented 4 or more columns past the content
-  /// column of its list item, or past the first column outside a list, is a line of an indented code block or of
-  /// a paragraph. A line indented less than the content column of an item ends the item, and a fence in the item
-  /// with it. A closing run indented 4 or more columns past the content column is code. A run after a quote marker
-  /// opens no fence.
+  /// A run can open a fence after the markers of quotes and list items. A run indented 4 or more columns past the
+  /// content column of its container, or past the first column outside one, is a line of an indented code block or
+  /// of a paragraph. A line without the `>` of a quote, or a line with text indented less than the content column
+  /// of an item, ends the container, and a fence in it. A blank line ends a quote. A closing run indented 4 or more
+  /// columns past the content column is code.
   ///
   /// Returns whether `line` is code or the closing run of a fence that was open before it.
   fn line(&mut self, line: &'s str) -> bool {
-    if line.trim().is_empty() {
-      return self.open.is_some();
-    }
     let (mut column, mut at) = skip_indent(line, 0, 0);
+    // The column where the content of the innermost matched container starts.
+    let mut base = 0;
+    let mut matched = 0;
+    for container in &self.containers {
+      match *container {
+        Container::Quote => {
+          // A blank line can be left of the base after an item, so the marker test comes first.
+          if !line[at..].starts_with('>') || column - base >= 4 {
+            break;
+          }
+          (base, column, at) = after_quote_marker(line, at, column);
+        }
+        // A blank line stays in an item.
+        Container::Item(width) => {
+          if at < line.len() && column - base < width {
+            break;
+          }
+          base += width;
+        }
+      }
+      matched += 1;
+    }
     if let Some(fence) = self.open {
-      if column >= fence.container {
+      if matched == self.containers.len() {
         let body = &line[at..];
         let len = body.len() - body.trim_start_matches(fence.marker).len();
-        if column - fence.container < 4 && len >= fence.len && body[len..].trim().is_empty() {
+        // pulldown-cmark takes only spaces after a closing run, as the scan does. `str::lines` keeps the `\r` of a
+        // last line that a chunk ends between `\r` and `\n`, which ends the line.
+        let after = body[len..].strip_suffix('\r').unwrap_or(&body[len..]);
+        if !body.is_empty() && column - base < 4 && len >= fence.len && after.trim_matches(' ').is_empty() {
           self.open = None;
         }
         return true;
       }
-      // The line ends the list item, and the fence ends with no closing run.
+      // The line ends a container of the fence, and the fence ends with no closing run. Code has no lazy lines.
       self.open = None;
     }
-    if column < 63 {
-      self.items &= (2 << column) - 1;
+    self.containers.truncate(matched);
+    if at == line.len() {
+      return false;
     }
-    let mut container = self.items.checked_ilog2().map_or(0, |bit| bit as usize);
-    while column - container < 4 {
+    while column - base < 4 {
       let body = &line[at..];
+      if body.starts_with('>') {
+        (base, column, at) = after_quote_marker(line, at, column);
+        self.containers.push(Container::Quote);
+        if at == line.len() {
+          return false;
+        }
+        continue;
+      }
       if let Some(marker) = list_marker_len(body) {
         let marker_end = column + marker;
         (column, at) = skip_indent(line, at + marker, marker_end);
         // After 5 or more columns of space, or none, the content starts 1 column after the marker.
-        container = if at == line.len() || column - marker_end > 4 { marker_end + 1 } else { column };
-        if container < 64 {
-          self.items |= 1 << container;
-        }
+        let content = if at == line.len() || column - marker_end > 4 { marker_end + 1 } else { column };
+        self.containers.push(Container::Item(content - base));
+        base = content;
         if at == line.len() {
           return false;
         }
@@ -444,12 +500,20 @@ impl<'s> FenceScan<'s> {
       let Some(marker) = body.chars().next().filter(|c| matches!(c, '`' | '~')) else { return false };
       let len = body.len() - body.trim_start_matches(marker).len();
       if len >= 3 && !(marker == '`' && body[len..].contains('`')) {
-        self.open = Some(Fence { marker, len, indent: &line[..at], container });
+        self.open = Some(Fence { marker, len, indent: &line[..at] });
       }
       return false;
     }
     false
   }
+}
+
+/// The content column after the quote marker at byte `at` and column `column` of `line`, and the column and byte
+/// after the indent that follows the marker. The marker takes a space or a tab after it as part of it.
+fn after_quote_marker(line: &str, at: usize, column: usize) -> (usize, usize, usize) {
+  let base = column + 1 + usize::from(matches!(line.as_bytes().get(at + 1), Some(b' ' | b'\t')));
+  let (column, at) = skip_indent(line, at + 1, column + 1);
+  (base, column, at)
 }
 
 /// The column and byte after the spaces and tabs of `line` from byte `at`, which is at column `column`.
@@ -549,7 +613,7 @@ fn strip_list_marker(body: &str) -> Option<&str> {
 /// as in `****`, or show as literal text. A run at the end of an inline code span is text, and
 /// it shows when the next character arrives.
 fn without_marker_run(s: &str) -> &str {
-  let last_line = s[s.rfind('\n').map_or(0, |newline| newline + 1)..].trim_start();
+  let last_line = s[s.rfind('\n').map_or(0, |newline| newline + 1)..].trim_start_matches([' ', '\t', '>']);
   if last_line.starts_with("```") || last_line.starts_with("~~~") || ends_with_footnote_ref(s) {
     return s;
   }
@@ -958,20 +1022,47 @@ fn start_text_block(tokens: &mut Vec<Token<'_>>, paragraph: bool, item_depth: us
 /// tags `<img>` and `<br>`.
 pub fn parse<'s>(s: &'s str) -> Markdown<'s> {
   let mut tokens = Vec::new();
-  parse_into(s, &mut tokens);
+  parse_into(s, &mut tokens, None);
   Markdown { s, tokens }
 }
 
 /// Parse `s` and append its tokens to `tokens`. The tokens already there are the tokens of the text
 /// before `s`, and the last two of them set the breaks before the first block of `s`.
-fn parse_into<'s>(s: &'s str, tokens: &mut Vec<Token<'s>>) {
+///
+/// With `scan`, also note the number of tokens before each line of its candidates where a block starts at the top
+/// level, the link reference definitions and the footnote definitions, and the uses of link references. A reference
+/// to a label that the text does not define gets the definition from the [`Labels`] of the text before `s`.
+fn parse_into<'s>(s: &'s str, tokens: &mut Vec<Token<'s>>, scan: Option<(&mut TailScan, &Labels)>) {
+  #[cfg(test)]
+  tests::PARSES.with(|count| count.set(count.get() + 1));
   let mut options = Options::empty();
   options.insert(Options::ENABLE_STRIKETHROUGH);
   options.insert(Options::ENABLE_TABLES);
   options.insert(Options::ENABLE_FOOTNOTES);
   options.insert(Options::ENABLE_TASKLISTS);
 
-  let parser = TextMergeWithOffset::new(Parser::new_ext(s, options).into_offset_iter());
+  let (mut scan, kept) = scan.unzip();
+  // A reference with no definition in `s`, as in `[a]`, gets the definition of the text before `s`, or is text, and a
+  // later definition can make it a link.
+  let mut broken = Vec::new();
+  let mut on_broken = |link: BrokenLink<'s>| -> Option<(CowStr<'s>, CowStr<'s>)> {
+    let kept = kept?;
+    let label = Label::new(false, &link.reference);
+    let target = kept.defined.get(&label).map(|(dest, title)| (dest.clone().into(), title.clone().into()));
+    broken.push((link.span.start, label));
+    target
+  };
+  let parser = Parser::new_with_broken_link_callback(s, options, Some(&mut on_broken));
+  if let Some(scan) = scan.as_deref_mut() {
+    for (label, definition) in parser.reference_definitions().iter() {
+      let title = definition.title.as_deref().unwrap_or_default();
+      scan.definitions.push((
+        definition.span.start,
+        Label::new(false, label),
+        (definition.dest.to_string(), title.into()),
+      ));
+    }
+  }
 
   let mut current_style = TokenStyle::default();
   let mut link: Option<OpenLink> = None;
@@ -1008,7 +1099,10 @@ fn parse_into<'s>(s: &'s str, tokens: &mut Vec<Token<'s>>) {
   let is_last_token_list_marker =
     |tokens: &[Token]| -> bool { matches!(tokens.last(), Some(Token::ListMarker { .. })) };
 
-  for (event, range) in parser {
+  for (event, range) in TextMergeWithOffset::new(parser.into_offset_iter()) {
+    if let Some(scan) = scan.as_deref_mut() {
+      scan.note(&event, range.start, tokens.len());
+    }
     // In a table, the tokens go into the current cell.
     if in_table {
       match &event {
@@ -1262,13 +1356,7 @@ fn parse_into<'s>(s: &'s str, tokens: &mut Vec<Token<'s>>) {
           }
 
           current_code_language = match code_block_kind {
-            pulldown_cmark::CodeBlockKind::Fenced(lang) => {
-              if lang.is_empty() {
-                None
-              } else {
-                Some(lang)
-              }
-            }
+            pulldown_cmark::CodeBlockKind::Fenced(info) => code_language(&info),
             pulldown_cmark::CodeBlockKind::Indented => None,
           };
           in_code_block = true;
@@ -1439,14 +1527,19 @@ fn parse_into<'s>(s: &'s str, tokens: &mut Vec<Token<'s>>) {
       _ => {}
     }
   }
+  if let Some(scan) = scan {
+    scan.indices.resize(scan.candidates.len(), None);
+    scan.uses.append(&mut broken);
+  }
 }
 
 /// A line where a parse can start again, with no state from the text before it.
 ///
-/// The line starts in the first column, after a blank line, outside a code fence, and it does not
-/// start a list item or a quote. Every block before it is closed there: a list or a quote does not
-/// continue past a blank line into an unindented line. And no text after it can change a token
-/// before it.
+/// The line starts in the first column, after a blank line, outside a code fence, and it does not start a list item
+/// or a quote, so heal changes no text before it. And the parse of the text, by pulldown-cmark, starts a block at
+/// the top level on the line: every block before it is closed there, a code block, an HTML block, a list, a quote and
+/// a footnote definition alike, and no block after it can change a block before it. Only labels tie the text before
+/// and after it, which [`Labels`] follows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ResumePoint {
   /// The byte where the line starts.
@@ -1455,17 +1548,17 @@ pub(crate) struct ResumePoint {
   pub line_end: usize,
 }
 
-/// The last resume point of `s` at or after the line start `from`, where no fence is open. `Err` when
-/// `s[from..]` holds a line that can change text before it, so that `s` must be parsed whole.
+/// The lines of `s` after the line start `from` that can be resume points, as far as heal sees: complete lines in
+/// the first column, after a blank line, outside a fence of [`FenceScan`], that start neither a list item nor a
+/// quote. The parse keeps those where a block starts at the top level.
 ///
-/// Two kinds of line can change text before them. A link reference definition, such as `[a]: url`,
-/// turns a `[a]` anywhere in the document into a link. And an HTML block that starts with `<!--` or
-/// `<pre` runs past blank lines. Every line that starts with `[` and holds `]:`, and every line that
-/// starts with `<`, counts.
-fn last_resume_point(s: &str, from: usize) -> Result<Option<ResumePoint>, ()> {
+/// The scan does not know HTML blocks, and it reads a few lines otherwise than pulldown-cmark, as [`FenceScan`]
+/// says, so the parse decides. Heal reads the lines as the scan does, so the text before a resume point heals to
+/// itself.
+fn resume_candidates(s: &str, from: usize) -> Vec<ResumePoint> {
   let mut fences = FenceScan::default();
   let mut after_blank = false;
-  let mut last = None;
+  let mut points = Vec::new();
   let mut at = from;
   for raw in s[from..].split_inclusive('\n') {
     let line_start = at;
@@ -1473,18 +1566,12 @@ fn last_resume_point(s: &str, from: usize) -> Result<Option<ResumePoint>, ()> {
     let line = raw.strip_suffix('\n').unwrap_or(raw);
     let line = line.strip_suffix('\r').unwrap_or(line);
     let in_fence = fences.line(line);
-    if !in_fence {
-      let body = line.trim_start_matches(' ');
-      if body.starts_with('<') || (body.starts_with('[') && body.contains("]:")) {
-        return Err(());
-      }
-      if after_blank && raw.ends_with('\n') && starts_a_resumable_block(line) {
-        last = Some(ResumePoint { byte: line_start, line_end: at });
-      }
+    if !in_fence && after_blank && raw.ends_with('\n') && starts_a_resumable_block(line) {
+      points.push(ResumePoint { byte: line_start, line_end: at });
     }
     after_blank = !in_fence && fences.open.is_none() && line.trim().is_empty();
   }
-  Ok(last)
+  points
 }
 
 /// A line in the first column that starts neither a list item nor a quote, so it cannot continue a
@@ -1507,34 +1594,249 @@ fn starts_a_resumable_block(line: &str) -> bool {
   true
 }
 
-/// The tokens of a text after a resume point, and the last resume point in that text with the index of
-/// its first token.
-type ParsedTail<'s> = (Vec<Token<'s>>, Option<(ResumePoint, usize)>);
+/// The label of a link reference definition or of a footnote, as pulldown-cmark matches it: without case, with each
+/// run of ASCII whitespace as one space, and without whitespace at its ends. Other whitespace, such as a no-break
+/// space, is part of the label.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct Label {
+  footnote: bool,
+  name: UniCase<String>,
+}
 
-/// The tokens of `s[from..]`, where `from` is 0 or a [`ResumePoint`] of `s`, and the last resume point
-/// after `from` with the index of its first token in the returned tokens. `before` is the tail of the
-/// tokens of `s[..from]`, at least its last two tokens, which set the breaks before the first block.
+impl Label {
+  fn new(footnote: bool, name: &str) -> Self {
+    let words = name.split(is_ascii_whitespace).filter(|word| !word.is_empty());
+    Self { footnote, name: UniCase::new(words.collect::<Vec<_>>().join(" ")) }
+  }
+}
+
+/// What a use of a label gives: the destination and the title of the first link reference definition of the label,
+/// or two empty strings for a footnote, whose use needs only a definition.
+type Target = (String, String);
+
+/// The uses of footnotes in `s`: each `[^` with its label up to the `]`, or with `None` when the scan cannot read the
+/// label, because it has an escape or continues on the next line. Such a use can be a use of any footnote.
 ///
-/// `None` when the text after `from` holds a line that can change text before it, so that the caller
-/// must parse `s` whole.
-fn parse_tail<'s>(s: &'s str, from: usize, before: &[Token<'s>]) -> Option<ParsedTail<'s>> {
-  let point = last_resume_point(s, from).ok()?;
+/// The scan finds each use that pulldown-cmark finds, and more: a `[^` in code, or the label of a definition.
+/// A `[^` with a `[` in its label, or with no `]` before the end of the text, is no use.
+fn footnote_uses(s: &str) -> impl Iterator<Item = (usize, Option<&str>)> {
+  s.match_indices("[^").filter_map(|(at, _)| {
+    let rest = &s[at + 2..];
+    let end = rest.find([']', '[', '\n', '\\'])?;
+    match rest.as_bytes()[end] {
+      b']' if end > 0 => Some((at, Some(&rest[..end]))),
+      b'\n' | b'\\' => Some((at, None)),
+      _ => None,
+    }
+  })
+}
+
+/// What the parse of the text after a resume point notes besides its tokens, at bytes of the whole text.
+#[derive(Default)]
+struct TailScan {
+  /// The bytes where the lines of [`resume_candidates`] start, in order.
+  candidates: Vec<usize>,
+  /// For each of `candidates`, the number of tokens before it when a block starts there at the top level.
+  indices: Vec<Option<usize>>,
+  /// The number of open blocks and inlines at the event that the parse is at.
+  depth: usize,
+  /// The link reference definitions and the footnote definitions, each at its byte, with its target. A link label
+  /// has only its first definition.
+  definitions: Vec<(usize, Label, Target)>,
+  /// The uses of link references and of footnotes, each at its byte, with or without a definition.
+  uses: Vec<(usize, Label)>,
+  /// The bytes of the uses of footnotes whose label the scan cannot read.
+  any_footnote: Vec<usize>,
+  /// The reference links and images that a definition expands, each at its byte, with the length of its destination
+  /// and title, which counts against the expansion limit of pulldown-cmark.
+  expansions: Vec<(usize, usize)>,
+}
+
+impl TailScan {
+  /// Note `event`, which starts at `at` after `tokens` tokens.
+  fn note(&mut self, event: &Event<'_>, at: usize, tokens: usize) {
+    // The first event at or after a candidate tells whether a block starts there at the top level. The end of a
+    // block starts where the block does, so it comes before each candidate in the block.
+    while let Some(&candidate) = self.candidates.get(self.indices.len()) {
+      if at < candidate {
+        break;
+      }
+      let starts = self.depth == 0 && at == candidate && matches!(event, Event::Start(_) | Event::Rule);
+      self.indices.push(starts.then_some(tokens));
+    }
+    match event {
+      Event::Start(Tag::Link { link_type, id, .. } | Tag::Image { link_type, id, .. })
+        if matches!(link_type, LinkType::Reference | LinkType::Collapsed | LinkType::Shortcut) =>
+      {
+        self.uses.push((at, Label::new(false, id)));
+      }
+      _ => {}
+    }
+    match event {
+      Event::Start(Tag::Link { link_type, dest_url, title, .. } | Tag::Image { link_type, dest_url, title, .. })
+        if !matches!(link_type, LinkType::Inline | LinkType::Autolink | LinkType::Email) =>
+      {
+        self.expansions.push((at, dest_url.len() + title.len()));
+      }
+      Event::Start(Tag::FootnoteDefinition(label)) => {
+        self.definitions.push((at, Label::new(true, label), Target::default()));
+      }
+      _ => {}
+    }
+    match event {
+      Event::Start(_) => self.depth += 1,
+      Event::End(_) => self.depth -= 1,
+      _ => {}
+    }
+  }
+
+  /// Move each byte by `by`.
+  fn shift(&mut self, by: usize) {
+    self.candidates.iter_mut().for_each(|at| *at += by);
+    self.definitions.iter_mut().for_each(|(at, ..)| *at += by);
+    self.uses.iter_mut().for_each(|(at, _)| *at += by);
+    self.any_footnote.iter_mut().for_each(|at| *at += by);
+    self.expansions.iter_mut().for_each(|(at, _)| *at += by);
+  }
+
+  /// The target of the first definition of each label.
+  fn targets(&self) -> HashMap<&Label, &Target> {
+    let mut targets = HashMap::new();
+    let mut definitions: Vec<_> = self.definitions.iter().collect();
+    definitions.sort_by_key(|(at, ..)| *at);
+    for (_, label, target) in definitions {
+      targets.entry(label).or_insert(target);
+    }
+    targets
+  }
+
+  /// Whether a parse that starts again at `point` gives other tokens on either side than a parse of the whole text,
+  /// because a footnote ties the two sides: a footnote that a definition before `point` gives to a use after it, and
+  /// a footnote use that the scan cannot read on one side, with a footnote definition on the other.
+  ///
+  /// A link reference definition before `point` is no tie, because the parse from `point` gets it from [`Labels`].
+  /// A use before `point` of a label that a definition after it gives is no tie either, as [`Labels`] says.
+  fn ties(&self, point: usize) -> bool {
+    let footnote_definitions = self.definitions.iter().filter(|(_, label, _)| label.footnote).map(|(at, ..)| *at);
+    let defined_before = |label: &Label| self.definitions.iter().any(|(at, other, _)| *at < point && other == label);
+    self.uses.iter().any(|(at, label)| *at >= point && label.footnote && defined_before(label))
+      || (self.any_footnote.iter().any(|&at| at >= point) && footnote_definitions.clone().any(|at| at < point))
+      || (self.any_footnote.iter().any(|&at| at < point) && footnote_definitions.clone().any(|at| at >= point))
+  }
+}
+
+/// The labels of the text before a resume point, which tie it to the text after it.
+///
+/// A link reference definition, such as `[a]: https://a.example`, makes each `[a]` in the text a link, also before
+/// the definition, and a footnote definition, such as `[^1]: Note`, makes each `[^1]` a footnote. The parse of the
+/// text after the resume point gets the link reference definitions before it through the broken-link callback of
+/// pulldown-cmark, but it cannot get a footnote definition. So that parse gives the tokens of a parse of the whole
+/// text only while the text after the point uses no footnote that the text before defines, gives no label that the
+/// text before defines another target, and gives no label that the text before uses another target. A use whose
+/// definition comes later keeps the target that the parse of the use saw.
+///
+/// pulldown-cmark stops expanding reference links once their destinations and titles add up to the length of the
+/// text, or 100 KB if more, and a parse of the text after a resume point starts with a full budget. So the labels
+/// count the expansions, and the text is parsed whole once they add up to [`EXPANSION_LIMIT`].
+#[derive(Clone, Default)]
+struct Labels {
+  /// The labels that the text defines, each with the target of its first definition.
+  defined: HashMap<Label, Target>,
+  /// The labels that the text uses and does not define, each with the target that a definition after the resume
+  /// point gave it when the text was parsed, or `None` when it had no definition.
+  used: HashMap<Label, Option<Target>>,
+  /// Whether the text holds a footnote use whose label the scan cannot read.
+  any_footnote: bool,
+  /// The sum of the lengths of the destinations and the titles of the reference links and images of the text.
+  expanded: usize,
+}
+
+/// The expansion of reference links that a parse of any text allows, the least limit of pulldown-cmark.
+const EXPANSION_LIMIT: usize = 100_000;
+
+impl Labels {
+  /// Whether `tail`, the text after the resume point, uses a footnote that the text before defines. The parse of
+  /// the tail would then differ, so the caller parses the text whole without a parse of the tail first.
+  fn footnote_ties(&self, tail: &str) -> bool {
+    let defines_a_footnote = self.defined.keys().any(|label| label.footnote);
+    defines_a_footnote
+      && footnote_uses(tail)
+        .any(|(_, label)| label.is_none_or(|label| self.defined.contains_key(&Label::new(true, label))))
+  }
+
+  /// Whether the tokens before the resume point, and the tokens of `tail`, the text after it, are those of a parse
+  /// of the whole text: the tail gives each label that the text before uses the target that the parse of that text
+  /// saw, and each label that the text before defines its target, and uses no footnote that the text before defines.
+  fn hold_with(&self, tail: &TailScan) -> bool {
+    let targets = tail.targets();
+    let target_of = |label: &Label| targets.get(label).copied();
+    targets.iter().all(|(label, target)| {
+      self.used.get(*label).is_none_or(|seen| seen.as_ref() == Some(*target))
+        && self.defined.get(*label).is_none_or(|defined| defined == *target)
+    }) && self.used.iter().all(|(label, seen)| seen.is_none() || target_of(label) == seen.as_ref())
+      && !tail.uses.iter().any(|(_, label)| label.footnote && self.defined.contains_key(label))
+      && !(self.any_footnote && tail.definitions.iter().any(|(_, label, _)| label.footnote))
+      && !(!tail.any_footnote.is_empty() && self.defined.keys().any(|label| label.footnote))
+      && self.expanded + tail.expansions.iter().map(|(_, len)| len).sum::<usize>() < EXPANSION_LIMIT
+  }
+
+  /// Add the labels of the text of `tail` before `point`, a resume point of the tail.
+  fn extend(&mut self, tail: &TailScan, point: usize) {
+    let targets = tail.targets();
+    for (_, label, target) in tail.definitions.iter().filter(|(at, ..)| *at < point) {
+      self.used.remove(label);
+      self
+        .defined
+        .entry(label.clone())
+        .or_insert_with(|| targets.get(label).map_or_else(|| target.clone(), |&t| t.clone()));
+    }
+    for (_, label) in tail.uses.iter().filter(|(at, _)| *at < point) {
+      if !self.defined.contains_key(label) {
+        self.used.entry(label.clone()).or_insert_with(|| targets.get(label).map(|&target| target.clone()));
+      }
+    }
+    self.any_footnote |= tail.any_footnote.iter().any(|&at| at < point);
+    self.expanded += tail.expansions.iter().filter(|(at, _)| *at < point).map(|(_, len)| len).sum::<usize>();
+  }
+}
+
+/// The tokens of a text after a resume point, its resume points with the index of the first token of each, and what
+/// its parse noted.
+struct ParsedTail<'s> {
+  tokens: Vec<Token<'s>>,
+  points: Vec<(ResumePoint, usize)>,
+  scan: TailScan,
+}
+
+impl ParsedTail<'_> {
+  /// The last resume point after `from` where a parse can start again, with the index of its first token in the
+  /// tokens of the tail.
+  fn last_point(&self, from: usize) -> Option<(ResumePoint, usize)> {
+    self.points.iter().rev().find(|(point, _)| point.byte > from && !self.scan.ties(point.byte)).copied()
+  }
+}
+
+/// The tokens of `s[from..]`, where `from` is 0 or a [`ResumePoint`] of `s`, the resume points after `from`, and what
+/// the parse noted. `before` is the tail of the tokens of `s[..from]`, at least its last two tokens, which set the
+/// breaks before the first block. `kept` holds the labels of `s[..from]`.
+fn parse_tail<'s>(s: &'s str, from: usize, before: &[Token<'s>], kept: &Labels) -> ParsedTail<'s> {
+  let candidates = resume_candidates(s, from);
+  let mut scan =
+    TailScan { candidates: candidates.iter().map(|point| point.byte - from).collect(), ..TailScan::default() };
   let mut tokens = before.to_vec();
   let seed = tokens.len();
-  let resume = match point {
-    Some(point) if point.byte > from => {
-      parse_into(&s[from..point.byte], &mut tokens);
-      let index = tokens.len() - seed;
-      parse_into(&s[point.byte..], &mut tokens);
-      Some((point, index))
-    }
-    _ => {
-      parse_into(&s[from..], &mut tokens);
-      None
-    }
-  };
+  parse_into(&s[from..], &mut tokens, Some((&mut scan, kept)));
   tokens.drain(..seed);
-  Some((tokens, resume))
+  let points = candidates.into_iter().zip(&scan.indices).filter_map(|(point, index)| Some((point, (*index)? - seed)));
+  let points = points.collect();
+  for (at, label) in footnote_uses(&s[from..]) {
+    match label {
+      Some(label) => scan.uses.push((at, Label::new(true, label))),
+      None => scan.any_footnote.push(at),
+    }
+  }
+  scan.shift(from);
+  ParsedTail { tokens, points, scan }
 }
 
 /// A new [`ParseState::generation`]. Generation 0 belongs to the default state, which holds no tokens.
@@ -1557,6 +1859,8 @@ pub(crate) struct ParseState {
   /// The last resume point of the text, the index of its first token, and the text up to the end of
   /// its line. A next text that starts with that text keeps the tokens before the index.
   resume: Option<(ResumePoint, usize, std::sync::Arc<str>)>,
+  /// The labels of the text before the resume point.
+  labels: Labels,
 }
 
 impl ParseState {
@@ -1564,41 +1868,51 @@ impl ParseState {
   /// its last resume point, and parse only the text from there.
   ///
   /// A streamed reply grows at its end, so most of its text is in the kept tokens, and a frame parses
-  /// only the end. The tokens are the same as the tokens of [`parse`].
+  /// only the end. The tokens are the same as the tokens of [`parse`]. When a label ties the kept text to the end,
+  /// as [`Labels`] says, the text is parsed whole.
   pub(crate) fn parse(text: &str, previous: Option<ParseState>) -> ParseState {
-    if let Some(previous) = previous {
-      if let Some((point, index, prefix)) = previous.resume.filter(|(_, _, prefix)| text.starts_with(&**prefix)) {
+    if let Some(mut previous) = previous {
+      if let Some((point, index, prefix)) = previous
+        .resume
+        .take()
+        .filter(|(point, _, prefix)| text.starts_with(&**prefix) && !previous.labels.footnote_ties(&text[point.byte..]))
+      {
         let mut tokens = std::sync::Arc::try_unwrap(previous.tokens).unwrap_or_else(|tokens| (*tokens).clone());
         tokens.truncate(index);
         let before = &tokens[index.saturating_sub(2)..];
-        if let Some((tail, resume)) = parse_tail(text, point.byte, before) {
-          tokens.extend(crate::types::tokens_to_owned(&tail));
-          let resume = match resume {
-            Some((next, next_index)) => Some((next, index + next_index, std::sync::Arc::from(&text[..next.line_end]))),
-            None => Some((point, index, prefix)),
+        let tail = parse_tail(text, point.byte, before, &previous.labels);
+        if previous.labels.hold_with(&tail.scan) {
+          let mut labels = previous.labels;
+          let resume = match tail.last_point(point.byte) {
+            Some((next, next_index)) => {
+              labels.extend(&tail.scan, next.byte);
+              (next, index + next_index, std::sync::Arc::from(&text[..next.line_end]))
+            }
+            None => (point, index, prefix),
           };
+          tokens.extend(crate::types::tokens_to_owned(&tail.tokens));
           return ParseState {
             tokens: std::sync::Arc::new(tokens),
-            resume,
+            resume: Some(resume),
+            labels,
             generation: next_generation(),
             kept_from: Some((previous.generation, index)),
           };
         }
       }
     }
-    match parse_tail(text, 0, &[]) {
-      Some((tokens, resume)) => ParseState {
-        tokens: std::sync::Arc::new(crate::types::tokens_to_owned(&tokens)),
-        resume: resume.map(|(point, index)| (point, index, std::sync::Arc::from(&text[..point.line_end]))),
-        generation: next_generation(),
-        kept_from: None,
-      },
-      None => ParseState {
-        tokens: std::sync::Arc::new(crate::types::tokens_to_owned(&parse(text).tokens)),
-        resume: None,
-        generation: next_generation(),
-        kept_from: None,
-      },
+    let tail = parse_tail(text, 0, &[], &Labels::default());
+    let mut labels = Labels::default();
+    let resume = tail.last_point(0).map(|(point, index)| {
+      labels.extend(&tail.scan, point.byte);
+      (point, index, std::sync::Arc::from(&text[..point.line_end]))
+    });
+    ParseState {
+      tokens: std::sync::Arc::new(crate::types::tokens_to_owned(&tail.tokens)),
+      resume,
+      labels,
+      generation: next_generation(),
+      kept_from: None,
     }
   }
 
@@ -1622,6 +1936,11 @@ impl ParseState {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  thread_local! {
+    /// The number of calls of `parse_into` on this thread, which a test sets to 0.
+    pub(super) static PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+  }
 
   #[test]
   fn empty() {
@@ -2012,6 +2331,28 @@ mod tests {
       .collect()
   }
 
+  /// The language of a code block is the first word of its info string, as on GitHub, and a comma also ends it, as
+  /// in the `rust,ignore` of rustdoc. The words after it are attributes, not a language.
+  #[test]
+  fn the_language_of_a_code_block_is_the_first_word_of_its_info_string() {
+    let language = |md: &str| code_blocks(md).into_iter().map(|(_, language)| language).collect::<Vec<_>>();
+    let rust = vec![Some("rust".to_owned())];
+    assert_eq!(language("```rust\nx\n```"), rust);
+    assert_eq!(language("```rust ignore\nx\n```"), rust);
+    assert_eq!(language("```rust,ignore\nx\n```"), rust);
+    assert_eq!(language("```rust, ignore\nx\n```"), rust);
+    assert_eq!(language("```  rust  title=\"a b\"\nx\n```"), rust);
+    assert_eq!(language("~~~rust\tignore\nx\n~~~"), rust);
+    assert_eq!(language("```rust ignore\n```"), rust);
+    assert_eq!(language("- ```rust ignore\n  x\n  ```"), rust);
+    assert_eq!(language("```c++ x\nx\n```"), vec![Some("c++".to_owned())]);
+    assert_eq!(language("```\nx\n```"), vec![None]);
+    assert_eq!(language("```,ignore\nx\n```"), vec![None]);
+    // CommonMark's whitespace is ASCII, so a no-break space is part of the word.
+    assert_eq!(language("```rust\u{a0}x y\nx\n```"), vec![Some("rust\u{a0}x".to_owned())]);
+    assert_eq!(language("```rust\u{b}ignore\nx\n```"), rust);
+  }
+
   /// pulldown-cmark gives no text for a fence with no lines, so the end of the block gives its token.
   #[test]
   fn an_empty_fence_is_an_empty_code_block() {
@@ -2219,10 +2560,11 @@ mod tests {
     "```\nx\n    ```\ny\n```\n",
   ];
 
-  /// The code blocks that pulldown-cmark finds in `md`, each with its text and the number of lists it is in.
-  fn code_blocks_in_lists(md: &str) -> Vec<(usize, String)> {
+  /// The code blocks that pulldown-cmark finds in `md`, each with the number of lists and of quotes it is in, and
+  /// its text.
+  fn code_blocks_in_containers(md: &str) -> Vec<(usize, usize, String)> {
     let mut blocks = Vec::new();
-    let mut lists = 0;
+    let (mut lists, mut quotes) = (0, 0);
     let mut code: Option<String> = None;
     let options =
       Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_FOOTNOTES | Options::ENABLE_TASKLISTS;
@@ -2230,30 +2572,67 @@ mod tests {
       match event {
         Event::Start(Tag::List(_)) => lists += 1,
         Event::End(TagEnd::List(_)) => lists -= 1,
+        Event::Start(Tag::BlockQuote(_)) => quotes += 1,
+        Event::End(TagEnd::BlockQuote(_)) => quotes -= 1,
         Event::Start(Tag::CodeBlock(_)) => code = Some(String::new()),
         Event::Text(text) => code.iter_mut().for_each(|code| code.push_str(&text)),
-        Event::End(TagEnd::CodeBlock) => blocks.push((lists, code.take().unwrap().trim_end().to_owned())),
+        Event::End(TagEnd::CodeBlock) => blocks.push((lists, quotes, code.take().unwrap().trim_end().to_owned())),
         _ => {}
       }
     }
     blocks
   }
 
-  /// At each prefix of a reply, the healed text has the code blocks that pulldown-cmark finds in the prefix, where
-  /// the end of the text closes an open fence. Heal adds no closing fence to a fence that has ended, so heal of the
-  /// complete reply changes nothing.
+  /// At each prefix of a reply, the healed text has the code blocks that pulldown-cmark finds in the prefix, in the
+  /// same lists and quotes, where the end of the text closes an open fence. Heal adds no closing fence to a fence
+  /// that has ended, so heal of the complete reply changes nothing.
   #[test]
   fn heal_of_each_prefix_has_the_code_blocks_of_the_prefix() {
-    for reply in FENCE_ENDS {
+    for reply in FENCE_ENDS.into_iter().chain(QUOTE_FENCES) {
       let ends = reply.char_indices().map(|(at, _)| at).skip(1).chain([reply.len()]);
       for end in ends {
         let prefix = &reply[..end];
         let healed = super::heal(prefix);
-        assert_eq!(code_blocks_in_lists(&healed), code_blocks_in_lists(prefix), "{prefix:?} heals to {healed:?}");
+        assert_eq!(
+          code_blocks_in_containers(&healed),
+          code_blocks_in_containers(prefix),
+          "{prefix:?} heals to {healed:?}"
+        );
       }
-      assert!(matches!(super::heal(reply), Cow::Borrowed(_)), "{:?}", super::heal(reply));
+      assert!(matches!(super::heal(reply), Cow::Borrowed(healed) if healed == reply), "{:?}", super::heal(reply));
     }
   }
+
+  /// Heal closes a fence in a quote with the markers of its opening line, so the closing fence is in the same
+  /// quote, and in the same list item. The inline heal adds nothing to the code.
+  #[test]
+  fn heal_closes_a_fence_in_a_quote_with_its_markers() {
+    assert_eq!(super::heal("> ```rust"), "> ```rust\n> ```");
+    assert_eq!(super::heal("> ```rust\n> let x"), "> ```rust\n> let x\n> ```");
+    assert_eq!(super::heal(">```\n>x"), ">```\n>x\n>```");
+    assert_eq!(super::heal("> > ```\n> > x"), "> > ```\n> > x\n> > ```");
+    assert_eq!(super::heal("> Text\nlazy\n> ```\n> x"), "> Text\nlazy\n> ```\n> x\n> ```");
+    assert_eq!(super::heal("> - ```\n>   x"), "> - ```\n>   x\n>   ```");
+    assert_eq!(super::heal("> - a\n>\n>   ```\n>   x"), "> - a\n>\n>   ```\n>   x\n>   ```");
+    assert_eq!(super::heal("- > ```\n  > x"), "- > ```\n  > x\n  > ```");
+    // A closed fence, and a fence that a line without its quote markers ends, need no closer.
+    for done in ["> ```rust\n> x\n> ```", "> ```\n> x\nAfter", "> > ```\n> x", "> ```\n> x\n\nAfter"] {
+      assert!(matches!(super::heal(done), Cow::Borrowed(healed) if healed == done), "{:?}", super::heal(done));
+    }
+  }
+
+  /// Replies with fences in quotes: nested quotes, a quote after a lazy line, a list item in a quote and a quote in a
+  /// list item, and fences that a line with fewer quote markers ends.
+  const QUOTE_FENCES: [&str; 8] = [
+    "Intro\n\n> ```rust\n> let x = 1;\n> ```\n\nDone.",
+    ">```\n>x\n>```\n",
+    "> > ```\n> > x\n> > ```\n> after\n\nDone.",
+    "> Text\nlazy\n> ```\n> x\n> ```\n\nDone.",
+    "> - Step:\n>\n>   ```bash\n>   npm i\n>   ```\n\nDone.",
+    "- Step:\n\n  > ```\n  > x\n  > ```\n\nDone.",
+    "> ```\n> x\nNot code.\n\n```\nTop\n```\n",
+    "> > ```\n> x\n\nDone.",
+  ];
 
   #[test]
   fn heal_unclosed_bold() {
@@ -3001,6 +3380,21 @@ End [![z ![n](u7) w](u5)](t5).
   /// the line of a list marker. Then a run of backticks in an indented code block.
   const LIST_ITEM_FENCES: &str = "Intro\n\n- Step:\n\n  ```bash\n  npm i\n  ```\n\n1. Step:\n   ```bash\n   npm i\n   ```\n\n10. Wide:\n\n    ~~~~\n    x\n    ~~~~\n\n- Outer\n  - Inner\n\n    ```\n    y\n    ```\n\n- ```sh\n  z\n  ```\n\nIndented:\n\n    ```\n    w\n\nDone.\n";
 
+  /// Footnotes: a definition before and after its uses, a use after the definition, a label in another case, a use
+  /// with no definition, and labels that the scan of uses cannot read: one with an escape and one on two lines.
+  const FOOTNOTES: &str = "Intro with a note[^1] and a [^Late] note.\n\n[^1]: The note, defined early.\n\n    With a second paragraph.\n\nA paragraph after the note.\n\nAnother paragraph, with *emphasis*.\n\n- A list\n- of items\n\nThe first note again[^1], in a later paragraph.\n\nMore text after it.\n\n[^late]: Defined after its use, in another case.\n\nA paragraph after the second definition.\n\nA note that is never defined[^3].\n\nAn escaped label[^a\\]b], and a label on [^two\nlines].\n\n[^a\\]b]: The escaped label.\n\nThe end.\n";
+
+  /// Link reference definitions: before and after their uses, a second definition of a label, a label in another
+  /// case, definitions in a quote and in a list item, a label on two lines, and a definition whose title is on the
+  /// next line.
+  const LINK_DEFINITIONS: &str = "Intro [early], [late][l], [Case] and [none].\n\n[early]: https://early.example \"Early\"\n\nText after it.\n\nA second use of [early].\n\n[l]: https://late.example\n\n[CASE]: /case\n\n[early]: https://second.example\n\nA [late] use of [l] and [early].\n\n> [q]: /quoted\n\n[q] after a definition in a quote.\n\n- [item]: /in-a-list\n\n[item] after a definition in a list.\n\n[multi\nline]: /multi\n\n[multi line] after a label on two lines.\n\n[titled]: /titled\n'The title'\n\nA [titled] link.\n\nEnd.\n";
+
+  /// HTML blocks: the kinds that run past a blank line, a kind that ends at one, an end on the line of the start, an
+  /// HTML block in a list item, and a `<` that starts no block.
+  const HTML_BLOCKS: &str = "Intro\n\n<!--\na comment\n\nwith a blank line\n-->\n\nAfter the comment.\n\n<pre>\ncode\n\nmore\n</pre>\n\nAfter pre.\n\n<PRE>\nupper\n\n</PRE>\n</pre>\n\n<script type=\"x\">\n\n</script>\n\n<style>\n\n</style>\n\n<textarea>\n\n</textarea>\n\n<div>\nhtml block\n</div>\n\nAfter div.\n\n<details><summary>S</summary>\n\nInside details.\n\n</details>\n\nText.\n\n<!-- one line -->\n\n<?php\n\necho 1; ?>\n\n<!DOCTYPE\n\nhtml>\n\n<![CDATA[\nx\n\ny\n]]>\n\n<preview>\n\nEnd.\n\n- <!--\n\n  in a list\n  -->\n\nAfter the list.\n\n<b>bold</b> text and a < sign.\n\nDone.\n";
+
+  const SHOWCASE: &str = include_str!("../examples/markdown/showcase.md");
+
   fn stream_documents() -> Vec<String> {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut docs = vec![
@@ -3010,17 +3404,13 @@ End [![z ![n](u7) w](u5)](t5).
       LINKED_IMAGES.to_string(),
       EMPTY_FENCES.to_string(),
       LIST_ITEM_FENCES.to_string(),
+      FOOTNOTES.to_string(),
+      LINK_DEFINITIONS.to_string(),
+      HTML_BLOCKS.to_string(),
     ];
     for entry in std::fs::read_dir(root.join("examples/markdown")).unwrap() {
       let path = entry.unwrap().path();
-      let mut text = std::fs::read_to_string(&path).unwrap();
-      // The showcase streams only up to its section on links. From there each prefix holds a link reference
-      // definition, a footnote definition or a line that starts with `<`, so `last_resume_point` gives up and
-      // every prefix is parsed whole, which tests nothing incremental and takes most of the time of the test.
-      if path.file_name().is_some_and(|name| name == "showcase.md") {
-        text.truncate(text.find("\n## 6. Links\n").expect("the showcase has a section on links"));
-      }
-      docs.push(text);
+      docs.push(std::fs::read_to_string(&path).unwrap());
     }
     for entry in std::fs::read_dir(root.join("tests/fixtures")).unwrap() {
       let path = entry.unwrap().path();
@@ -3037,41 +3427,248 @@ End [![z ![n](u7) w](u5)](t5).
 
   /// Stream each document one character at a time, as a label sees a reply arrive. At every prefix the
   /// incremental heal and parse must give what a full heal and parse give.
+  ///
+  /// The showcase is long, and a full parse at each of its prefixes makes the test slow, so the test streams it
+  /// only with the `images` feature, as the showcase tests run, and in [`the_showcase_streams_as_a_full_parse`].
   #[test]
   fn an_incremental_parse_matches_a_full_parse_at_every_prefix() {
     let mut resumed = 0;
-    for doc in stream_documents() {
-      for healing in [false, true] {
-        let mut state: Option<ParseState> = None;
-        let ends = doc.char_indices().map(|(at, _)| at).skip(1).chain([doc.len()]);
-        for end in ends {
-          let raw = &doc[..end];
-          let text = match (&state, healing) {
-            (Some(state), true) => state.heal(raw),
-            (None, true) => heal(raw),
-            (_, false) => Cow::Borrowed(raw),
-          };
-          if healing {
-            assert_eq!(text, heal(raw), "incremental heal of {raw:?}");
-          }
-          resumed += usize::from(state.as_ref().is_some_and(|state| state.resume.is_some()));
-          let next = ParseState::parse(&text, state.take());
-          let full = parse(&text);
-          assert_eq!(token_hashes(&next.tokens), token_hashes(&full.tokens), "incremental parse of {text:?}");
-          state = Some(next);
-        }
-      }
+    for doc in stream_documents().iter().filter(|doc| *doc != SHOWCASE) {
+      let ends: Vec<usize> = doc.char_indices().map(|(at, _)| at).skip(1).chain([doc.len()]).collect();
+      resumed += stream_and_compare(doc, &ends).resumed;
     }
     assert!(resumed > 1000, "the incremental path ran only {resumed} times");
   }
 
+  /// Stream the showcase, as [`an_incremental_parse_matches_a_full_parse_at_every_prefix`] streams each other
+  /// document, at each prefix that ends with a character that can start, end or change a block or a label: a
+  /// newline, a marker of a fence, a quote, a list, emphasis or a table, and a bracket or `<`. Most frames of the
+  /// showcase, which has link reference definitions, footnotes and HTML blocks, keep tokens.
+  ///
+  /// The test does not depend on the features, so it runs only in the test run with the `images` feature, as the
+  /// CI does, and `./check.sh`.
   #[test]
-  fn a_late_reference_definition_or_html_line_forces_a_full_parse() {
-    assert!(last_resume_point("a\n\nb\n\nc\n", 0).unwrap().is_some());
-    assert!(last_resume_point("a\n\nb\n\n[x]: https://example.com\n", 0).is_err());
-    assert!(last_resume_point("a\n\nb\n\n<!--\n\ncomment\n-->\n", 0).is_err());
+  #[cfg_attr(not(feature = "images"), ignore = "slow and the same with each feature, so it runs with `images`")]
+  fn the_showcase_streams_as_a_full_parse() {
+    let structural = ['\n', '`', '~', '<', '[', ']', '>', '*', '_', '|', '-'];
+    let mut ends: Vec<usize> = SHOWCASE
+      .char_indices()
+      .filter(|&(_, c)| structural.contains(&c))
+      .map(|(at, c)| at + c.len_utf8())
+      .chain([SHOWCASE.len()])
+      .collect();
+    ends.dedup();
+    let stream = stream_and_compare(SHOWCASE, &ends);
+    let (kept, frames) = (stream.kept, stream.frames);
+    assert!(kept * 10 >= frames * 9, "{kept} of {frames} frames of the showcase kept tokens");
+  }
+
+  /// How a document streamed in [`stream_and_compare`].
+  struct Streamed {
+    /// The frames that started from the state of the frame before with a resume point.
+    resumed: usize,
+    /// The frames that kept tokens of the frame before.
+    kept: usize,
+    frames: usize,
+  }
+
+  /// Stream `doc` to each of `ends`, with heal off and on, as a label sees a reply arrive. At each prefix the
+  /// incremental heal and parse must give what a full heal and parse give.
+  fn stream_and_compare(doc: &str, ends: &[usize]) -> Streamed {
+    let mut streamed = Streamed { resumed: 0, kept: 0, frames: 0 };
+    for healing in [false, true] {
+      let mut state: Option<ParseState> = None;
+      for &end in ends {
+        let raw = &doc[..end];
+        let text = match (&state, healing) {
+          (Some(state), true) => state.heal(raw),
+          (None, true) => heal(raw),
+          (_, false) => Cow::Borrowed(raw),
+        };
+        if healing {
+          assert_eq!(text, heal(raw), "incremental heal of {raw:?}");
+        }
+        streamed.resumed += usize::from(state.as_ref().is_some_and(|state| state.resume.is_some()));
+        let next = ParseState::parse(&text, state.take());
+        let full = parse(&text);
+        assert_eq!(token_hashes(&next.tokens), token_hashes(&full.tokens), "incremental parse of {text:?}");
+        streamed.frames += 1;
+        streamed.kept += usize::from(next.kept_from.is_some_and(|(_, index)| index > 0));
+        state = Some(next);
+      }
+    }
+    streamed
+  }
+
+  /// [`stream_and_compare`] at every prefix of `doc`.
+  fn assert_streams(doc: &str) {
+    let ends: Vec<usize> = doc.char_indices().map(|(at, _)| at).skip(1).chain([doc.len()]).collect();
+    stream_and_compare(doc, &ends);
+  }
+
+  /// A line in an HTML block that looks like a fence is HTML, and the blank line that ends a `<div>` block can be
+  /// followed by a real fence, so a resume point depends on where pulldown-cmark ends each block.
+  #[test]
+  fn a_fence_in_an_html_block_streams_as_a_full_parse() {
+    assert_streams("<details>\n```py\nx = 1\n\ny = 2\n```\n</details>\n\nAfter.\n\nMore.\n");
+    assert_streams("<!--\n```js\nold\n-->\n\n```\n\nfoo\n\nbar\n");
+    assert_streams("<v>\n```\n\n```\n\ne\n");
+  }
+
+  /// An HTML block in a quote ends at the first line without a `>`, and that line can start another HTML block that
+  /// runs past blank lines.
+  #[test]
+  fn an_html_block_on_the_line_that_ends_a_quote_streams_as_a_full_parse() {
+    assert_streams("> <pre>\n<!-- </pre>\n\nfoo\n\nbar -->\n\nbaz\n");
+    assert_streams("> <pre>\n```\n\n</pre>\n\nfoo\n\n```\n\nbar\n");
+  }
+
+  /// A closing fence with a tab or a no-break space after it closes no fence in pulldown-cmark, and a lone `\r` ends
+  /// a line. A list marker that cannot interrupt a paragraph opens no fence.
+  #[test]
+  fn a_fence_that_the_heal_scan_reads_differently_streams_as_a_full_parse() {
+    assert_streams("```\na\n```\t\n\nb\n\nc\n");
+    assert_streams("```\na\n```\u{a0}\n\nb\n\nc\n\n```\n\nd\n");
+    assert_streams("a\r```\n\nb\n\nc\n");
+    assert_streams("Text\n2. ```\n   <!--\n\nfoo\n\nbar\n\nbaz -->\n\nqux\n");
+  }
+
+  /// pulldown-cmark joins only ASCII whitespace in a label, so `[foo\u{a0}bar]` and `[foo bar]` are two labels.
+  #[test]
+  fn a_label_with_a_non_ascii_space_streams_as_a_full_parse() {
+    assert_streams("[foo bar]: /a\n\nUse [foo\u{a0}bar].\n\nMore.\n\n[foo\u{a0}bar]: /b\n");
+    assert_streams("[foo\u{b}bar]: /a\n\nUse [foo bar].\n\nMore.\n\n[foo bar]: /b\n");
+  }
+
+  /// Heal closes a fence only with a run that pulldown-cmark takes as a closing fence: spaces may follow it, but not
+  /// a tab or a no-break space.
+  #[test]
+  fn heal_takes_a_run_with_a_tab_after_it_as_code() {
+    for (md, code) in [("```\na\n```  ", "a"), ("```\na\n```\t", "a\n```\t"), ("```\na\n```\u{a0}", "a\n```\u{a0}")] {
+      let healed = heal(md);
+      assert_eq!(healed == md, code == "a", "{md:?} heals to {healed:?}");
+      assert_eq!(code_blocks(&healed), [(code.to_owned(), None)], "{healed:?}");
+    }
+  }
+
+  /// A closing fence that a chunk of a reply with CRLF line endings ends between its `\r` and its `\n` closes the
+  /// fence: `str::lines` keeps that `\r` on the last line.
+  #[test]
+  fn heal_takes_a_run_with_a_lone_cr_after_it_as_a_closing_fence() {
+    for md in ["```\na\n```\r", "```\r\na\r\n```\r", "> ```\r\n> a\r\n> ```\r"] {
+      assert_eq!(heal(md), md);
+    }
+  }
+
+  /// Paragraphs that use a label, after its definition at the top, with a paragraph without a use after each: the
+  /// incremental parse keeps tokens, and each frame parses the text once.
+  #[test]
+  fn each_paragraph_can_use_a_definition_at_the_top() {
+    for (head, use_) in [("[docs]: https://docs.example", "[docs]"), ("Intro[^1].\n\n[^1]: The note.", "[^1]")] {
+      let paragraphs: String = (0..30)
+        .map(|n| format!("Paragraph {n} uses {use_} in its text.\n\nParagraph {n} uses no label.\n\n"))
+        .collect();
+      let doc = format!("{head}\n\n{paragraphs}");
+      let mut state: Option<ParseState> = None;
+      let (mut kept, mut frames, mut parses) = (0, 0, 0);
+      for end in doc.char_indices().map(|(at, _)| at).skip(1).chain([doc.len()]) {
+        let raw = &doc[..end];
+        let text = state.as_ref().map_or_else(|| heal(raw), |state| state.heal(raw));
+        PARSES.with(|count| count.set(0));
+        let next = ParseState::parse(&text, state.take());
+        parses = parses.max(PARSES.with(|count| count.get()));
+        assert_eq!(token_hashes(&next.tokens), token_hashes(&parse(&text).tokens), "{text:?}");
+        frames += 1;
+        kept += usize::from(next.kept_from.is_some_and(|(_, index)| index > 0));
+        state = Some(next);
+      }
+      assert_eq!(parses, 1, "{use_}: a frame parsed {parses} times");
+      if !use_.starts_with("[^") {
+        assert!(kept * 10 >= frames * 9, "{use_}: {kept} of {frames} frames kept tokens");
+      }
+    }
+  }
+
+  /// pulldown-cmark stops expanding reference links at 100 KB of destinations, so a text whose links expand more
+  /// than that shows the last ones as text.
+  #[test]
+  fn a_text_that_expands_past_the_limit_streams_as_a_full_parse() {
+    let mut doc = format!("[a]: /{}\n\n", "x".repeat(1000));
+    for n in 0..120 {
+      doc.push_str(&format!("Use {n} of [a] and [a].\n\n"));
+    }
+    let ends: Vec<usize> = doc.match_indices('\n').map(|(at, _)| at + 1).chain([doc.len() - 5]).collect();
+    stream_and_compare(&doc, &ends);
+    assert!(parse(&doc).tokens.iter().any(|token| matches!(token, Token::Text { text, .. } if text.contains("[a]"))));
+  }
+
+  /// `head` and then paragraphs, and the number of frames after `head` that the incremental parse kept the tokens
+  /// of `head`, out of the frames after `head`, as a label streams the text with heal on.
+  fn frames_that_keep(head: &str) -> (usize, usize) {
+    let paragraphs: String = (0..30).map(|n| format!("Paragraph {n} after the head, with *some* text.\n\n")).collect();
+    let doc = format!("{head}\n\n{paragraphs}");
+    let head_tokens = parse(head).tokens.len();
+    let mut state: Option<ParseState> = None;
+    let (mut kept, mut frames) = (0, 0);
+    for end in doc.char_indices().map(|(at, _)| at).skip(1).chain([doc.len()]) {
+      let raw = &doc[..end];
+      let text = state.as_ref().map_or_else(|| heal(raw), |state| state.heal(raw));
+      let next = ParseState::parse(&text, state.take());
+      if end > head.len() + 2 {
+        frames += 1;
+        kept += usize::from(next.kept_from.is_some_and(|(_, index)| index >= head_tokens));
+      }
+      state = Some(next);
+    }
+    (kept, frames)
+  }
+
+  /// A footnote definition, a link reference definition or an HTML block early in a reply does not stop the
+  /// incremental parse of the text after it.
+  #[test]
+  fn the_parse_resumes_after_a_definition_or_an_html_block() {
+    let mut failures = Vec::new();
+    for head in [
+      "Intro with a note[^1].\n\n[^1]: The note.",
+      "Intro with a [link].\n\n[link]: https://example.com",
+      "Intro\n\n<!--\na comment\n\nwith a blank line\n-->",
+      "Intro\n\n<pre>\ncode\n\nmore\n</pre>",
+      "Intro\n\n<div>\nhtml\n</div>",
+      "Intro\n\n<b>bold</b> text.",
+    ] {
+      let (kept, frames) = frames_that_keep(head);
+      if kept * 10 < frames * 9 {
+        failures.push(format!("{head:?}: {kept} of {frames} frames after it kept its tokens"));
+      }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+  }
+
+  /// The starts of the resume points of `s`.
+  fn resume_starts(s: &str) -> Vec<usize> {
+    parse_tail(s, 0, &[], &Labels::default()).points.into_iter().map(|(point, _)| point.byte).collect()
+  }
+
+  /// An HTML block has no resume point in it. A block that runs past blank lines ends on the line of its end, or
+  /// with its quote, as pulldown-cmark says. A `<` in code changes nothing.
+  #[test]
+  fn no_resume_point_inside_an_html_block() {
+    assert_eq!(resume_starts("a\n\nb\n\nc\n"), [3, 6]);
+    assert_eq!(resume_starts("a\n\n<!--\n\nc\n-->\n\nd\n"), [3, 16]);
+    assert_eq!(resume_starts("a\n\n<!--\n\nc\n"), [3]);
+    assert_eq!(resume_starts("a\n\n<pre class=\"x\">\n\nc\n\n</pre>\n\nd\n"), [3, 31]);
+    assert_eq!(resume_starts("a\n\n<pre>\n\nc\n</PRE>\n\nd\n"), [3]);
+    assert_eq!(resume_starts("a\n\n<!DOCTYPE\n\nhtml>\n\nd\n"), [3, 21]);
+    assert_eq!(resume_starts("a\n\n> <?x\n\nc ?>\n\nd\n"), [10, 16]);
+    // The block ends on its first line, or at a blank line.
+    assert_eq!(resume_starts("<!-- a -->\n\nb\n\n<div>\n\nc\n\n<preview>\n\nd\n"), [12, 15, 22, 25, 36]);
+    // The heal scan takes a run in a `<div>` block as a fence, up to the next run. pulldown-cmark takes it as HTML,
+    // up to the blank line, and the next run opens a fence. Neither has a resume point.
+    assert_eq!(resume_starts("<div>\n```\n\nc\n\n```\n\nd\n"), [0usize; 0]);
     // A line in a fence is code, so a `<` there changes nothing.
-    assert!(last_resume_point("a\n\n```\n<b>\n```\n\nc\n", 0).unwrap().is_some());
+    assert_eq!(resume_starts("a\n\n```\n<!--\n```\n\nc\n"), [3, 17]);
+    // Indented code holds no HTML block.
+    assert_eq!(resume_starts("a\n\n    <!--\n\nc\n"), [13]);
   }
 
   #[test]
@@ -3079,11 +3676,28 @@ End [![z ![n](u7) w](u5)](t5).
     for doc in
       ["- a\n\n- b\n", "- a\n\n  b\n", "1. a\n\n2. b\n", "> a\n\n> b\n", "```\na\n\nb\n```\n", "    a\n\n    b\n"]
     {
-      assert_eq!(last_resume_point(doc, 0), Ok(None), "{doc:?}");
+      assert!(resume_starts(doc).is_empty(), "{doc:?}");
     }
-    assert_eq!(last_resume_point("- a\n\nb\n", 0), Ok(Some(ResumePoint { byte: 5, line_end: 7 })));
+    assert_eq!(resume_starts("- a\n\nb\n"), [5]);
     // The line of a resume point must be complete, so that the text decides what it starts.
-    assert_eq!(last_resume_point("a\n\nb", 0), Ok(None));
+    assert!(resume_starts("a\n\nb").is_empty());
+  }
+
+  /// A resume point between a footnote definition and a use of its label is a tie, and a resume point between a use
+  /// and a later definition is not. A link reference definition is no tie.
+  #[test]
+  fn a_resume_point_between_a_footnote_definition_and_a_use_ties() {
+    let ties = |s: &str| {
+      let tail = parse_tail(s, 0, &[], &Labels::default());
+      tail.points.iter().map(|(point, _)| tail.scan.ties(point.byte)).collect::<Vec<_>>()
+    };
+    assert_eq!(ties("[^1]: a\n\nb\n\nc[^1]\n\nd\n"), [true, true, false]);
+    assert_eq!(ties("a[^1]\n\n[^1]: b\n\nc\n"), [false, false]);
+    assert_eq!(ties("[A]: /a\n\nb\n\nc [a]\n\nd\n"), [false, false, false]);
+    assert_eq!(ties("[a]: /a\n\nb [c]\n\nd\n"), [false, false]);
+    // A use whose label the scan cannot read ties to each footnote definition on the other side.
+    assert_eq!(ties("[^1]: a\n\nb\n\nc[^x\ny]\n\nd\n"), [true, true, false]);
+    assert_eq!(ties("a[^x\\]y]\n\nb\n\n[^2]: c\n\nd\n"), [true, true, false]);
   }
 
   #[test]

@@ -37,13 +37,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   text `bold text` and the style around the link. Outside a table, two links next to each other have an empty
   `Token::Text` between them, so that the tokens of one link are the link tokens next to each other. The
   `LinkHandler` still sees each link once, with its whole text, and with the font of the text around the link, in
-  bold when bold covers all its text and the app registers a bold font. Inline code and strikethrough in the link do not reach the
-  handler. ([#67])
+  bold when bold covers all its text and the app registers a bold font. Inline code and strikethrough in the link
+  do not reach the handler. ([#67])
 - A block outside the view with an image that loads is culled again, at the size that it has while the image
   loads. The label asks for the image on each frame, and lays out the block once the image has loaded or failed.
   It laid out the block on each frame until the image loaded, which egui's HTTP loader gives up on after 30
   seconds: a frame with 500 tables below the view, each with an image that does not load, took 2.7 ms where it
   now takes 0.16 ms. ([#65])
+- A streamed reply with a footnote, a link reference definition, or a line that starts with `<` no longer makes
+  each later frame parse the whole text. The incremental parse now starts again after an HTML block once the
+  block ends, after a link reference definition, and after a footnote definition once no later text uses its
+  label. On a reply of 16 KB with a footnote near its start, a frame took 80 µs on average to heal and parse,
+  and 150 µs near the end, and now takes 3 to 4 µs, as without the footnote. ([#66])
+- `Token::CodeBlock::language` is the first word of the info string of the fence, up to ASCII whitespace or a
+  comma, and no longer the whole info string, so `parse` no longer gives the words after the language, such as
+  the `ignore` of `` ```rust ignore ``. ([#66])
 
 ### Fixed
 
@@ -112,6 +120,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   run opens it, with the text of the whole link. A link that the `LinkHandler` takes over, as a widget or with
   `layout_link`, reaches the handler once with its whole text, and shows without formatting. A link in a table
   cell still shows no formatting. ([#67])
+- Heal did not find a fence in a quote, as in `` > ```rust ``. While the reply streamed, the code block went away
+  when its fence arrived, and each line of its code showed a backtick at its end. Heal now follows quotes, nested
+  quotes and list items in quotes, and closes the fence with the quote markers of its opening line. ([#66])
+- The language of a code block was its whole info string, so a fence such as `` ```rust ignore `` or
+  `` ```rust,ignore `` had no syntax colors, and `MarkdownLabel::code_block_buttons` got `rust ignore` as the
+  language. The language is now the first word of the info string, as on GitHub, up to whitespace or a comma, as
+  in rustdoc. ([#66])
+- Heal took a run of backticks or tildes with a tab or a no-break space after it as the closing fence of a code
+  block, where pulldown-cmark takes the run as code. While the code block streamed, heal could add an inline
+  closer, such as a backtick, to its code. ([#66])
+- The incremental parse of a streamed reply could differ from a full parse of the same text, and the label showed
+  a later paragraph as text where it was code, or code where it was text, until the reply changed: after a
+  closing fence with a tab or a no-break space after it, after a line that ends with a lone `\r`, and after a
+  fence on a list marker that cannot interrupt a paragraph, as in `` Text\n2. ``` ``. The incremental parse now
+  starts again only where pulldown-cmark starts a block. ([#66])
 
 ## [0.2.0] - 2026-12-01
 
@@ -384,4 +407,5 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 [#63]: https://github.com/membrane-io/egui_markdown/pull/63
 [#64]: https://github.com/membrane-io/egui_markdown/pull/64
 [#65]: https://github.com/membrane-io/egui_markdown/pull/65
+[#66]: https://github.com/membrane-io/egui_markdown/pull/66
 [#67]: https://github.com/membrane-io/egui_markdown/pull/67

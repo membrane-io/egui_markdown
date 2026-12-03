@@ -101,16 +101,32 @@ lays out a small probe job once per pass, and gives a new epoch when egui return
 ## Incremental parse and heal
 
 A **resume point** is a line where a parse can start again with no state from the text before it: a line in
-the first column, after a blank line, outside a code fence, that starts neither a list item nor a quote.
-`ParseState` keeps the owned tokens, the last resume point, the index of its first token, and the text up to
-the end of its line. When the next text starts with that text, `ParseState::parse` keeps the tokens before
-the index and parses only from the resume point. The last two kept tokens seed the parse, because they decide
-the breaks before the next block.
+the first column, after a blank line, outside a code fence, that starts neither a list item nor a quote, where
+the parse starts a block at the top level. The heal scan picks the lines that can be resume points, so that heal
+changes no text before one. The parse keeps those where pulldown-cmark starts a block at the top level: no code
+block, HTML block, list, quote or footnote definition is open there. The scan alone cannot decide it, because it
+does not know HTML blocks, and it reads a few lines otherwise than pulldown-cmark, such as a lazy line in a list
+item. `ParseState` keeps the owned tokens, the last resume point, the index of its first token, and the text up
+to the end of its line. When the next text starts with that text, `ParseState::parse` keeps the tokens before
+the index and parses only from the resume point, in one parse that also finds the next resume points and the
+index of the first token of each. The last two kept tokens seed the parse, because they decide the breaks
+before the next block.
 
-Two kinds of line can change text before them, so a text that holds one is parsed whole. A link reference
-definition (`[a]: url`) makes a `[a]` anywhere into a link. An HTML block that starts with `<!--` or `<pre`
-continues past blank lines. The scan treats each line that starts with `[` and holds `]:`, and each line that
-starts with `<`, as one of them.
+Labels tie the text on the two sides of a resume point. A link reference definition (`[a]: url`) makes each
+`[a]` into a link, also before the definition, and a footnote definition (`[^1]: note`) makes each `[^1]`
+into a footnote. `Labels` holds the labels that the kept text defines, with the target of each, and the labels
+that it uses without a definition, each with the target that a later definition gave it at the parse. Labels
+match as in pulldown-cmark: without case, and with each run of ASCII whitespace as one space. The parse of the
+end notes its definitions and uses: pulldown-cmark gives the link definitions and the footnote definitions, the
+uses of link references with a definition, and through its broken-link callback, the uses without one. The
+callback also gives such a use the target of a link definition of the kept text, so a link definition at the top
+of a reply ties nothing. A use of a footnote without a definition is text, and pulldown-cmark cannot get a
+footnote definition from outside the text, so a scan of the text finds each `[^`. The text is parsed whole,
+with no parse of the end first, when the end uses a footnote that the kept text defines. It is parsed whole
+after the parse of the end when the end gives a label that the kept text defines or uses another target, or
+when the reference links of the text expand 100 000 bytes or more, the least expansion limit of
+pulldown-cmark, which a parse of the end would count from 0. The new resume point is the last one that no
+footnote ties: no footnote definition before it with a use after it.
 
 Heal changes only the text after the last blank line outside a fence. So the text before a resume point
 heals to itself, and `ParseState::heal` heals only the end of the text.
@@ -120,8 +136,10 @@ markers (`-` can be a list item or a setext underline), a run of inline markers 
 `****`), the URL of an open link, and an incomplete table line.
 
 `an_incremental_parse_matches_a_full_parse_at_every_prefix` (`src/parser.rs`) streams the example documents,
-the streaming fixtures and a document of edge cases one character at a time, with heal on and off. It
-compares each prefix with a full heal and parse.
+the streaming fixtures and documents of edge cases one character at a time, with heal on and off. It
+compares each prefix with a full heal and parse. The showcase is long, so `the_showcase_streams_as_a_full_parse`
+streams it only to each newline, bracket, `<` and block or emphasis marker, and only with the `images`
+feature, as the other slow showcase tests run.
 
 ## Benchmarks
 
