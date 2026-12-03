@@ -25,19 +25,23 @@ pub enum Token<'s> {
     /// keeps no other word of the info string.
     language: Option<CowStr<'s>>,
   },
-  /// A link, with its text, its URL and an optional title.
+  /// A run of the text of a link, with the URL and the optional title of the link. A link gives a token for each
+  /// run of its text with one style, so `[**bold** text](url)` gives `bold` and ` text`. A break or an image in
+  /// the link splits it too. Outside a table, two links next to each other have an empty [`Token::Text`] between
+  /// them, so that the tokens of one link are the link tokens next to each other with the same URL and title.
   Link {
-    /// The text of the link.
+    /// The text of the run.
     text: CowStr<'s>,
     /// The link destination URL.
     href: CowStr<'s>,
     /// The title of the link, such as `"Docs"` in `[text](url "Docs")`.
     title: Option<CowStr<'s>>,
-    /// The inline style around the link, such as the heading level of a link inside a heading.
+    /// The inline style of the run: the style around the link, such as the heading level of a link inside a
+    /// heading, and the style inside the link, such as the bold of `[**bold**](url)`.
     style: TokenStyle,
   },
-  /// The bullet or the number of a list item. An empty marker sets the x of a later paragraph or of a code
-  /// block in a list item.
+  /// The bullet or the number of a list item. An empty marker sets the x of a later paragraph, a code block or a
+  /// quote in a list item.
   ListMarker {
     /// The marker string, such as `"• "` or `"1. "`.
     marker: CowStr<'s>,
@@ -104,7 +108,7 @@ impl<'s> Hash for ImageLink<'s> {
   }
 }
 
-/// The inline style of a [`Token::Text`], and the style of the text around a [`Token::Link`].
+/// The inline style of a [`Token::Text`], or of a run of the text of a [`Token::Link`].
 #[derive(Debug, Clone, Default, Hash)]
 pub struct TokenStyle {
   /// Bold weight.

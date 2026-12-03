@@ -32,6 +32,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   instead of stopping at once. ([#58])
 - An image without a size no longer stretches to fill the available width. It shows at its natural size, as in
   a browser, and shrinks only to the available width. ([#59])
+- `parse()` gives a `Token::Link` for each run of the text of a link with one style, so `[**bold** text](url)`
+  gives a token for `bold` and one for ` text`, each with its own `TokenStyle`, where it gave one token with the
+  text `bold text` and the style around the link. Outside a table, two links next to each other have an empty
+  `Token::Text` between them, so that the tokens of one link are the link tokens next to each other. The
+  `LinkHandler` still sees each link once, with its whole text, and with the font of the text around the link, in
+  bold when bold covers all its text and the app registers a bold font. Inline code and strikethrough in the link
+  do not reach the handler. ([#67])
+- A block outside the view with an image that loads is culled again, at the size that it has while the image
+  loads. The label asks for the image on each frame, and lays out the block once the image has loaded or failed.
+  It laid out the block on each frame until the image loaded, which egui's HTTP loader gives up on after 30
+  seconds: a frame with 500 tables below the view, each with an image that does not load, took 2.7 ms where it
+  now takes 0.16 ms. ([#65])
 - A streamed reply with a footnote, a link reference definition, or a line that starts with `<` no longer makes
   each later frame parse the whole text. The incremental parse now starts again after an HTML block once the
   block ends, after a link reference definition, and after a footnote definition once no later text uses its
@@ -75,9 +87,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An image without a size that was outside the view when it finished loading, in a block or in a table cell, kept
   the height of its loading square until it scrolled into the view, as in a streamed reply that the user scrolled
   up from. The label and the scroll bar were too short, and jumped when the image came into the view, and
-  `calculate_size` measured the same wrong height. Now the label does not cull a block with an image that loads,
-  and the image takes its size when it loads. The label lays out that block on each frame until the image loads,
-  and culls it again after. ([#64])
+  `calculate_size` measured the same wrong height. Now the image takes its size when it loads, also outside the
+  view. ([#64])
+- A paragraph with an inline widget, such as a status badge, had the item spacing of its parent `Ui` after it for each
+  widget, but only while it was in the view. Outside the view it kept the height of its text, so from the second
+  frame a label that culled was shorter than one that culled nothing, by 12 points for the showcase, and
+  `calculate_size` then measured the shorter height. The label now paints an inline widget in a child `Ui` that
+  allocates no space, so the paragraph has the height of its text, in and out of the view. A
+  `LinkHandler::paint_inline_widget` that allocates space in its `Ui` no longer makes the label taller. ([#65])
+- An image that failed to load, which shows its alt text, took the available height of egui's default fit, so below
+  the view in a scroll area it was 0 high, and its height depended on where it was. It now has the size of its
+  alt text in and out of the view, as a loaded image has its own size. ([#65])
+- An HTML block, which shows as written, had no space above it, and its first line joined the row of the paragraph
+  before it. Now it is a block of its own, with the space of a paragraph above and below it, as on GitHub.
+  ([#67])
+- The paragraphs of a footnote ran together on one row. Now each one starts a row, with the space between two
+  paragraphs above it. ([#67])
+- The rows that a task list item wraps onto started under its box, not under its text. ([#67])
+- A quote in a list item had its bar at the left edge of the list, and its text and its code blocks at the x of the
+  item text past the bar. Now the quote starts at the x of the item text, as on GitHub, and a list or a code block
+  in it lays out from the edge of the quote. ([#67])
+- A quote or a code block on the line of a list marker, as in `- > quote` or `` - ```bash ``, put the bullet on a
+  row of its own above the block. Now the bullet is on the row of the first line of the block, left of the block,
+  as on GitHub. ([#67])
+- An ordered list with `)` delimiters, as in `1)`, showed `1.`. Now its markers keep the delimiter of the source.
+  ([#67])
+- A loose list, with a blank line between its items, showed its items as close as the items of a tight list. Now
+  each item of a loose list has the space between two paragraphs above it, as on GitHub. ([#67])
+- The formatting in the text of a link, as in ``[**bold** and `code`](url)``, was lost, and the link showed as plain
+  link text. Now each formatted run of the link keeps its style, as on GitHub: italic, strikethrough, inline code,
+  and bold where the app registers a bold font. A hover on any run underlines the whole link, and a click on any
+  run opens it, with the text of the whole link. A link that the `LinkHandler` takes over, as a widget or with
+  `layout_link`, reaches the handler once with its whole text, and shows without formatting. A link in a table
+  cell still shows no formatting. ([#67])
 - Heal did not find a fence in a quote, as in `` > ```rust ``. While the reply streamed, the code block went away
   when its fence arrived, and each line of its code showed a backtick at its end. Heal now follows quotes, nested
   quotes and list items in quotes, and closes the fence with the quote markers of its opening line. ([#66])
@@ -364,4 +406,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 [#62]: https://github.com/membrane-io/egui_markdown/pull/62
 [#63]: https://github.com/membrane-io/egui_markdown/pull/63
 [#64]: https://github.com/membrane-io/egui_markdown/pull/64
+[#65]: https://github.com/membrane-io/egui_markdown/pull/65
 [#66]: https://github.com/membrane-io/egui_markdown/pull/66
+[#67]: https://github.com/membrane-io/egui_markdown/pull/67
