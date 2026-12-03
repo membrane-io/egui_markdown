@@ -17,7 +17,7 @@ egui widget with selectable text.
 ## Usage
 
 ```toml
-egui_markdown = { git = "https://github.com/membrane-io/egui_markdown" }
+egui_markdown = "0.2"
 ```
 
 ```rust

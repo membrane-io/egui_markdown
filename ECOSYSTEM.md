@@ -37,7 +37,7 @@ Features that `egui_commonmark` has and `egui_markdown` does not have:
 - Definition lists.
 - A callback that renders math, and a callback that renders HTML.
 - Task list checkboxes that change the source text (`show_mut`).
-- Links to headings, full-text search, and remote and embedded images.
+- Links to headings, and full-text search.
 - Macros that convert markdown to egui code at compile time (`commonmark!`, `commonmark_str!`).
 
 ## egui markdown widgets
