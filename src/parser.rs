@@ -366,6 +366,8 @@ enum Container {
 ///   closing run arrives, so it shows an empty code block for a few frames.
 /// - A run in an HTML block, as in `` <div>\n``` ``, opens a fence, so heal adds a closing fence, which shows as an
 ///   empty code block also when the reply is complete.
+/// - A lone `\r` ends a line for pulldown-cmark, but not for the scan, which splits lines as `str::lines` does. A
+///   `\r` at the end of the text, as when a chunk ends inside a `\r\n`, does end the line.
 #[derive(Clone, Default)]
 struct FenceScan<'s> {
   /// The open fence.
@@ -416,8 +418,10 @@ impl<'s> FenceScan<'s> {
       if matched == self.containers.len() {
         let body = &line[at..];
         let len = body.len() - body.trim_start_matches(fence.marker).len();
-        // pulldown-cmark takes only spaces after a closing run, as the scan does.
-        if !body.is_empty() && column - base < 4 && len >= fence.len && body[len..].trim_matches(' ').is_empty() {
+        // pulldown-cmark takes only spaces after a closing run, as the scan does. `str::lines` keeps the `\r` of a
+        // last line that a chunk ends between `\r` and `\n`, which ends the line.
+        let after = body[len..].strip_suffix('\r').unwrap_or(&body[len..]);
+        if !body.is_empty() && column - base < 4 && len >= fence.len && after.trim_matches(' ').is_empty() {
           self.open = None;
         }
         return true;
@@ -3365,6 +3369,15 @@ End [![z ![n](u7) w](u5)](t5).
       let healed = heal(md);
       assert_eq!(healed == md, code == "a", "{md:?} heals to {healed:?}");
       assert_eq!(code_blocks(&healed), [(code.to_owned(), None)], "{healed:?}");
+    }
+  }
+
+  /// A closing fence that a chunk of a reply with CRLF line endings ends between its `\r` and its `\n` closes the
+  /// fence: `str::lines` keeps that `\r` on the last line.
+  #[test]
+  fn heal_takes_a_run_with_a_lone_cr_after_it_as_a_closing_fence() {
+    for md in ["```\na\n```\r", "```\r\na\r\n```\r", "> ```\r\n> a\r\n> ```\r"] {
+      assert_eq!(heal(md), md);
     }
   }
 

@@ -124,7 +124,7 @@ of a reply ties nothing. A use of a footnote without a definition is text, and p
 footnote definition from outside the text, so a scan of the text finds each `[^`. The text is parsed whole,
 with no parse of the end first, when the end uses a footnote that the kept text defines. It is parsed whole
 after the parse of the end when the end gives a label that the kept text defines or uses another target, or
-when the reference links of the text expand more than 100 000 bytes, the least expansion limit of
+when the reference links of the text expand 100 000 bytes or more, the least expansion limit of
 pulldown-cmark, which a parse of the end would count from 0. The new resume point is the last one that no
 footnote ties: no footnote definition before it with a use after it.
 

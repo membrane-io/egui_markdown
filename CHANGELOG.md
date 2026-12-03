@@ -35,8 +35,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A streamed reply with a footnote, a link reference definition, or a line that starts with `<` no longer makes
   each later frame parse the whole text. The incremental parse now starts again after an HTML block once the
   block ends, after a link reference definition, and after a footnote definition once no later text uses its
-  label. On a reply of 16 KB with a footnote near its start, a frame took 154 µs on average to heal and parse,
-  and now takes 5 µs, as without the footnote. ([#66])
+  label. On a reply of 16 KB with a footnote near its start, a frame took 80 µs on average to heal and parse,
+  and 150 µs near the end, and now takes 3 to 4 µs, as without the footnote. ([#66])
 - `Token::CodeBlock::language` is the first word of the info string of the fence, up to ASCII whitespace or a
   comma, and no longer the whole info string, so `parse` no longer gives the words after the language, such as
   the `ignore` of `` ```rust ignore ``. ([#66])
