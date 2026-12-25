@@ -120,6 +120,8 @@ mod layout;
 mod link;
 mod paint;
 mod parser;
+#[doc(hidden)]
+pub mod probe;
 mod style;
 mod table;
 #[cfg(feature = "syntax_highlighting")]

@@ -25,6 +25,7 @@ use crate::layout::{scrolling_code_galley, StreamingCodeCache};
 use crate::link::{ImageLoad, InlineWidgetRow, LinkHandler};
 use crate::paint;
 use crate::parser;
+use crate::probe;
 use crate::style::MarkdownStyle;
 use crate::table;
 use crate::types::{tokens_to_owned, Token};
@@ -345,6 +346,7 @@ fn try_cull_block(
   if loading.iter().any(|(url, max_width)| !crate::image::loads(ui, url, *max_width)) {
     return false;
   }
+  probe::count!(BlockCulled);
   out.add(ui.allocate_space(size).1);
   true
 }
@@ -830,6 +832,7 @@ impl<'a> MarkdownLabel<'a> {
   }
 
   fn render(&self, ui: &mut Ui, out: &mut Rendered) {
+    probe::scope!("md::render");
     let context_style = egui_markdown_style::global_style(ui.ctx());
     let style = self.style.unwrap_or(context_style.as_ref());
     let code_font_size = style.code_font_size(ui.style());
@@ -843,6 +846,7 @@ impl<'a> MarkdownLabel<'a> {
     // heals only its end.
     let healed;
     let text = if self.heal {
+      probe::scope!("md::heal");
       healed = match &cached {
         Some(cached) => cached.parse.heal(self.text),
         None => parser::heal(self.text),
@@ -859,6 +863,7 @@ impl<'a> MarkdownLabel<'a> {
 
     if let Some(ref cached) = cached {
       if cached.text_hash == text_hash {
+        probe::count!(DocumentHit);
         let tokens = Arc::clone(&cached.parse.tokens);
         let revision = revision(&cached.parse);
 
@@ -890,7 +895,11 @@ impl<'a> MarkdownLabel<'a> {
     // parse can keep them up to its resume point without a copy.
     drop(cached);
     let previous = ui.data_mut(|d| d.remove_temp::<CachedMarkdownLayout>(cache_id)).map(|cached| cached.parse);
-    let parse = parser::ParseState::parse(text, previous);
+    probe::count!(DocumentMiss);
+    let parse = {
+      probe::scope!("md::parse");
+      parser::ParseState::parse(text, previous)
+    };
     let tokens = Arc::clone(&parse.tokens);
     let revision = revision(&parse);
 
@@ -904,6 +913,8 @@ impl<'a> MarkdownLabel<'a> {
 
     let code_theme = self.code_theme_arg();
     let wrap = self.resolve_wrap(ui);
+    probe::count!(DocumentLayout);
+    probe::scope!("md::build_layout");
     let layout = build_layout(
       ui,
       &tokens,
@@ -1007,6 +1018,7 @@ impl<'a> MarkdownLabel<'a> {
             after_block(&mut i, &mut text_start, end, ui);
             continue;
           }
+          probe::count!(BlockRendered);
           let before = ui.available_rect_before_wrap().min;
           let (rect, link_clicked, loading) = table::show_table(
             ui,
@@ -1038,6 +1050,7 @@ impl<'a> MarkdownLabel<'a> {
             after_block(&mut i, &mut text_start, end, ui);
             continue;
           }
+          probe::count!(BlockRendered);
           if let Some(markers) = markers {
             // The row of the markers ends at the bottom of the first line of code, as in the galley.
             let code_row = ui.fonts_mut(|f| f.row_height(&FontId::monospace(code_font_size)));
@@ -1086,6 +1099,7 @@ impl<'a> MarkdownLabel<'a> {
             after_block(&mut i, &mut text_start, end, ui);
             continue;
           }
+          probe::count!(BlockRendered);
           let before = ui.available_rect_before_wrap().min;
           let load = crate::image::image_load(self.link_handler, url);
           let mut loading = Vec::new();
@@ -1339,7 +1353,10 @@ impl<'a> MarkdownLabel<'a> {
       Some(cached) if cached.end == trimmed_end && revision.unchanged(cached.generation, cached.frame_key, end) => {
         cached.ctx_hash
       }
-      _ => hash_flush_context(token_slice, revision.frame_key),
+      _ => {
+        probe::count!(RangeHash);
+        hash_flush_context(token_slice, revision.frame_key)
+      }
     };
     let (generation, frame_key) = (revision.generation, revision.frame_key);
 
@@ -1350,6 +1367,7 @@ impl<'a> MarkdownLabel<'a> {
       if cached_at == measured_at {
         let est_rect = Rect::from_min_size(ui.available_rect_before_wrap().min, cached_size);
         if !ui.is_rect_visible(est_rect) {
+          probe::count!(RangeCulled);
           out.add(ui.allocate_space(cached_size).1);
           return;
         }
@@ -1358,6 +1376,7 @@ impl<'a> MarkdownLabel<'a> {
 
     if let Some(cached) = cached {
       if cached.ctx_hash == ctx_hash {
+        probe::count!(RangeHit);
         if (cached.generation, cached.frame_key, cached.end) != (generation, frame_key, trimmed_end) {
           let updated = CachedFlushRange { generation, frame_key, end: trimmed_end, ..cached.clone() };
           ui.data_mut(|d| d.insert_temp(cache_id, updated));
@@ -1383,20 +1402,24 @@ impl<'a> MarkdownLabel<'a> {
     }
 
     let code_theme = self.code_theme_arg();
-    // A range on the segmented path has no row limit.
-    let layout = build_layout(
-      ui,
-      token_slice,
-      font.clone(),
-      color,
-      None,
-      wrap.max_width,
-      wrap.break_anywhere,
-      self.link_handler,
-      false,
-      style,
-      code_theme,
-    );
+    probe::count!(RangeMiss);
+    let layout = {
+      probe::scope!("md::build_layout");
+      // A range on the segmented path has no row limit.
+      build_layout(
+        ui,
+        token_slice,
+        font.clone(),
+        color,
+        None,
+        wrap.max_width,
+        wrap.break_anywhere,
+        self.link_handler,
+        false,
+        style,
+        code_theme,
+      )
+    };
     debug_assert!(layout.segment_breaks.is_empty());
     let owned = Arc::new(tokens_to_owned(token_slice));
     let layout = Arc::new(layout);
@@ -1461,7 +1484,12 @@ impl<'a> MarkdownLabel<'a> {
       }
     }
     let section_to_token = mapped_sections.as_deref().unwrap_or(section_to_token);
-    let galley = ui.fonts_mut(|f| f.layout_job(job));
+    probe::count!(GalleyShaped);
+    let galley = {
+      probe::scope!("md::shape");
+      ui.fonts_mut(|f| f.layout_job(job))
+    };
+    probe::scope!("md::paint");
     // A rule or an inline widget paints over the galley, so it shows only after the text before it shows.
     let shown = |char_index: usize| built.is_empty() || shown_after_map(&galley.job, &built, char_index);
     let hr_positions: Vec<usize> = hr_positions.iter().copied().filter(|&at| shown(at)).collect();

@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- The `profiling` feature, off by default. It adds [`profiling`](https://docs.rs/profiling) scopes to the heal,
+  the parse, the layout, the shape and the paint of a label, and cache counters for a tool that measures the
+  label in each frame.
+
 ## [0.2.1] - 2026-12-03
 
 This release fixes the layout of many blocks, and in a few places it changes what `parse()` gives and how the
