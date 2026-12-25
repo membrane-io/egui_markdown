@@ -11,10 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The `profiling` feature, off by default. It adds [`profiling`](https://docs.rs/profiling) scopes to the heal,
   the parse, the layout, the shape and the paint of a label, and cache counters for a tool that measures the
-  label in each frame.
+  label in each frame. ([#69])
 - `preload_code_languages`, which prepares the syntect syntax of each language that it gets. syntect prepares a
   syntax the first time that it highlights the language, which takes about 10 ms, so the first code block in a
-  language took one long frame. An app can call the function on a thread at its start.
+  language took one long frame. An app can call the function on a thread at its start. ([#69])
 
 ### Fixed
 
@@ -22,11 +22,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   layout. The whole-document path lays out the document again on each frame of a stream, so each frame
   highlighted every code block of the reply. Now a code block that does not change gets no highlight, and a code
   block that grows highlights only its new lines. A 10 KB code block that streams in costs 3.4 ms a frame, not
-  17.6 ms.
+  17.6 ms. ([#69])
 - A long document on the whole-document path, such as a reply of prose, lists and code blocks, no longer gets
   shaped whole on each frame that it changes. The label shapes it in parts of about 1 KB that egui caches, and it
   splits only after a `\n` that ends a section, so the rows are the rows of the whole document. A reply that grows
-  shapes only its last part again: 100 KB of prose costs 0.36 ms a frame, not 10.9 ms.
+  shapes only its last part again: 100 KB of prose costs 0.36 ms a frame, not 10.9 ms. ([#69])
 
 ## [0.2.1] - 2026-12-03
 
@@ -435,3 +435,4 @@ its layout changes where a fix applies.
 [#65]: https://github.com/membrane-io/egui_markdown/pull/65
 [#66]: https://github.com/membrane-io/egui_markdown/pull/66
 [#67]: https://github.com/membrane-io/egui_markdown/pull/67
+[#69]: https://github.com/membrane-io/egui_markdown/pull/69
