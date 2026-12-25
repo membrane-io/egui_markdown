@@ -3,8 +3,9 @@
 //! Each scenario is a fixed document. The replay adds 16 bytes to the text on each frame, in a scroll area that
 //! follows the bottom, and then shows the whole text for 30 more frames. Nothing depends on the clock, so each run
 //! of a scenario shows the same frames. The replay prints, for each scenario, the median, the p95, the p99 and the
-//! maximum time of a streamed frame, and the median of the first and of the last tenth of the stream. A frame that
-//! costs more as the reply grows shows as a last tenth that is much larger than the first tenth.
+//! maximum time of a streamed frame, the median of the first and of the last tenth of the stream, and the median of
+//! the frames after the last byte, where the text does not change. A frame that costs more as the reply grows shows
+//! as a last tenth that is much larger than the first tenth.
 //!
 //! ```sh
 //! cargo bench --bench streaming_replay                        # every scenario
@@ -229,8 +230,9 @@ fn replay(name: &str) {
   let tenth = (streamed / 10).max(1);
   let first = sorted(&frame_ms[..tenth]);
   let last = sorted(&frame_ms[streamed - tenth..streamed]);
+  let idle = sorted(&frame_ms[streamed..]);
   print!(
-    "{name:<10} {:>7} {:>6} | {:>7.3} {:>7.3} {:>7.3} {:>7.3} | {:>7.3} {:>7.3}",
+    "{name:<10} {:>7} {:>6} | {:>7.3} {:>7.3} {:>7.3} {:>7.3} | {:>7.3} {:>7.3} | {:>7.3}",
     doc.len(),
     streamed,
     percentile(&all, 0.5),
@@ -239,6 +241,7 @@ fn replay(name: &str) {
     all.last().copied().unwrap_or(f64::NAN),
     percentile(&first, 0.5),
     percentile(&last, 0.5),
+    percentile(&idle, 0.5),
   );
   #[cfg(feature = "profiling")]
   {
@@ -255,8 +258,8 @@ fn main() {
   let selected: Vec<&str> =
     if names.is_empty() { SCENARIOS.to_vec() } else { names.iter().map(String::as_str).collect() };
   println!(
-    "{:<10} {:>7} {:>6} | {:>7} {:>7} {:>7} {:>7} | {:>7} {:>7}  (ms a streamed frame)",
-    "scenario", "bytes", "frames", "median", "p95", "p99", "max", "1st 10%", "last 10%"
+    "{:<10} {:>7} {:>6} | {:>7} {:>7} {:>7} {:>7} | {:>7} {:>7} | {:>7}  (ms a frame; idle: after the last byte)",
+    "scenario", "bytes", "frames", "median", "p95", "p99", "max", "1st 10%", "last 10%", "idle"
   );
   for name in selected {
     replay(name);
