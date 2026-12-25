@@ -93,7 +93,14 @@ lays out a small probe job once per pass, and gives a new epoch when egui return
 - **`max_rows` is in `hash_text`.** A change of `max_lines` or of `truncate` lays out the document again.
   The segmented path ignores `max_rows`. `a_label_follows_a_change_of_max_lines` checks this.
 - **`build_layout` sets `max_rows` to `usize::MAX - 1` when there is no row limit.** A finite row count
-  turns off the paragraph split of egui (egui#5411).
+  turns off the paragraph split of egui (egui#5411). egui shapes each paragraph without the `\n` that ends it,
+  and the format of that `\n` sets the height of its row here, as on the row of a rule or a task list item.
+- **`layout::shape` shapes a long job in parts.** For a job of 2 KB or more with no row limit, it splits after a
+  `\n` that ends a section, at least each 1 KB, and egui caches each part. A section that starts at a split, such
+  as the empty section that indents a list item, goes to the next part. Each part but the last ends with its
+  `\n`, and `shape` removes the empty row that egui adds after it. `Galley::concat` joins the parts, and `shape`
+  sets back the x of each row, which `concat` rounds. `a_job_shaped_in_parts_matches_the_whole_job` checks that
+  the rows, the glyphs and the bounds are the rows, the glyphs and the bounds of the whole job.
 - **`map_job` runs after the caches.** The cached job is the job before the map, so a map can change on
   each frame at no layout cost.
 - **`Token` is at most 88 bytes.** A long document has thousands of tokens, so the size of a token sets

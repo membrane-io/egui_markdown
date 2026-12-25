@@ -1,10 +1,12 @@
 //! The [`LayoutJob`] of a list of tokens.
 
+use std::sync::Arc;
+
 use egui::{
   text::LayoutJob, Align, Color32, CursorIcon, FontFamily, FontId, Response, Sense, Stroke, TextFormat, TextStyle, Ui,
 };
 
-use egui::epaint::text::ByteRangeExt as _;
+use egui::epaint::text::{ByteIndex, ByteRangeExt as _, Galley};
 
 use crate::link::LinkHandler;
 use crate::style::{InlineCodeStyle, MarkdownStyle};
@@ -578,6 +580,109 @@ pub fn needs_segmentation(
     Token::Image { .. } | Token::Table(_) | Token::BlockquoteStart | Token::BlockquoteEnd => true,
     _ => false,
   })
+}
+
+/// The least number of bytes of text in one part of a job that [`shape`] splits.
+const PART_BYTES: usize = 1024;
+
+/// Shape `job` into a galley, as `Fonts::layout_job` does. A long job without a row limit is shaped in parts
+/// that egui caches one by one, so that a job that changes only at its end, as a streamed reply does, shapes
+/// only its last part again.
+///
+/// `build_layout` turns off the paragraph cache of egui, because egui shapes each paragraph without the `\n` that
+/// ends it, and the format of that `\n` sets the height of its row here. This split keeps each `\n`: it splits
+/// only after a `\n` that ends a section, so that no section spans two parts, and the `\n` stays at the end of the
+/// row it ends. egui adds an empty row after a part that ends with `\n`. The split removes that row, so that the
+/// rows of the parts are the rows that egui makes of the whole job.
+pub(crate) fn shape(ui: &Ui, job: LayoutJob) -> Arc<Galley> {
+  crate::probe::scope!("md::shape");
+  let ends = part_ends(&job);
+  if ends.len() < 2 {
+    return ui.fonts_mut(|f| f.layout_job(job));
+  }
+  let job = Arc::new(job);
+  let mut galleys = Vec::with_capacity(ends.len());
+  let (mut start, mut section) = (0, 0);
+  for (i, &end) in ends.iter().enumerate() {
+    let mut sections = Vec::new();
+    // A section that starts at the end of a part, such as an empty section with the indent of a list item, is in
+    // the next part, because it applies to the row after the `\n`.
+    let last = i + 1 == ends.len();
+    while let Some(s) = job.sections.get(section).filter(|s| s.byte_range.start.0 < end || last) {
+      let range = ByteIndex(s.byte_range.start.0 - start)..ByteIndex(s.byte_range.end.0 - start);
+      sections.push(egui::text::LayoutSection { byte_range: range, ..s.clone() });
+      section += 1;
+    }
+    let part = LayoutJob {
+      text: job.text[start..end].to_owned(),
+      sections,
+      wrap: job.wrap,
+      first_row_min_height: if i == 0 { job.first_row_min_height } else { 0.0 },
+      break_on_newline: job.break_on_newline,
+      halign: job.halign,
+      justify: job.justify,
+      round_output_to_gui: job.round_output_to_gui,
+      keep_trailing_whitespace: job.keep_trailing_whitespace,
+    };
+    let galley = ui.fonts_mut(|f| f.layout_job(part));
+    galleys.push(if last { galley } else { without_last_empty_row(galley) });
+    start = end;
+  }
+  let mut galley = Galley::concat(job, &galleys, ui.ctx().pixels_per_point());
+  // `concat` rounds the x of each row to a pixel, and the layout of the whole job does not. A row that a wrap
+  // indents by a fraction of a pixel then keeps its x.
+  let xs = galleys.iter().flat_map(|part| part.rows.iter().map(|row| row.pos.x));
+  for (row, x) in galley.rows.iter_mut().zip(xs) {
+    row.pos.x = x;
+  }
+  galley.mesh_bounds = galley
+    .rows
+    .iter()
+    .fold(egui::Rect::NOTHING, |bounds, row| bounds | row.visuals.mesh_bounds.translate(row.pos.to_vec2()));
+  Arc::new(galley)
+}
+
+/// The byte ends of the parts of `job` for [`shape`]: each part ends after a `\n` that ends a section, and holds at
+/// least [`PART_BYTES`], except the last. One end, the end of the text, when the job is not split.
+fn part_ends(job: &LayoutJob) -> Vec<usize> {
+  let len = job.text.len();
+  // A row limit counts the rows of the whole job, which the parts do not know.
+  if job.wrap.max_rows != usize::MAX - 1 || !job.break_on_newline || len < 2 * PART_BYTES {
+    return vec![len];
+  }
+  let mut ends = Vec::new();
+  let mut start = 0;
+  let mut previous_end = 0;
+  for section in &job.sections {
+    let (from, to) = (section.byte_range.start.0, section.byte_range.end.0);
+    // The sections of a job from `build_layout` follow each other. Another job is shaped whole.
+    if from != previous_end {
+      return vec![len];
+    }
+    previous_end = to;
+    if from < to && to - start >= PART_BYTES && to < len && job.text.as_bytes()[to - 1] == b'\n' {
+      ends.push(to);
+      start = to;
+    }
+  }
+  if previous_end != len {
+    return vec![len];
+  }
+  ends.push(len);
+  ends
+}
+
+/// `galley` without the empty row that egui adds after a text that ends with `\n`.
+fn without_last_empty_row(galley: Arc<Galley>) -> Arc<Galley> {
+  if !galley.rows.last().is_some_and(|row| row.glyphs.is_empty()) || galley.rows.len() < 2 {
+    return galley;
+  }
+  let mut galley = Arc::unwrap_or_clone(galley);
+  galley.rows.pop();
+  if let Some(last) = galley.rows.last() {
+    galley.rect.max.y = last.pos.y + last.size.y;
+  }
+  Arc::new(galley)
 }
 
 /// Build the [`LayoutJob`] of `tokens`: one styled section for each run of text, and the
@@ -1690,6 +1795,58 @@ pub(crate) fn plain_code_theme(style: &egui::Style) -> egui_extras::syntax_highl
 #[cfg(test)]
 mod section_tests {
   use super::*;
+
+  /// [`shape`] splits a long job in parts. The galley of the parts has the rows, the glyphs and the size of the
+  /// galley of the whole job, at each width and at each prefix of the text, as a stream shows it. The text holds
+  /// each example document: rules, task lists, lists, quotes, code blocks, tables, headings and blank rows.
+  #[test]
+  fn a_job_shaped_in_parts_matches_the_whole_job() {
+    let mut doc = String::new();
+    for text in [
+      include_str!("../examples/markdown/showcase.md"),
+      include_str!("../examples/markdown/features.md"),
+      include_str!("../examples/markdown/code_blocks.md"),
+      include_str!("../examples/markdown/streaming.md"),
+      include_str!("../examples/markdown/readme.md"),
+      include_str!("../tests/fixtures/old_advanced.md"),
+    ] {
+      doc.push_str(text);
+      doc.push_str("\n\n- [x] done\n- [ ] open\n\n---\n\n");
+    }
+    let ctx = egui::Context::default();
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+      let style = MarkdownStyle::default();
+      let font = FontId::proportional(14.0);
+      let color = ui.visuals().text_color();
+      let mut split = 0;
+      for end in [doc.len() / 3, doc.len() / 2 + 7, doc.len()] {
+        let end = (0..=end).rev().find(|&i| doc.is_char_boundary(i)).unwrap();
+        let markdown = crate::parse(&doc[..end]);
+        for width in [f32::INFINITY, 300.0] {
+          let mut job =
+            build_layout(ui, &markdown.tokens, font.clone(), color, None, width, false, None, false, &style, None).job;
+          job.wrap.max_width = width;
+          split += usize::from(part_ends(&job).len() > 1);
+          let whole = ui.fonts_mut(|f| f.layout_job(job.clone()));
+          let parts = shape(ui, job);
+          assert_eq!(parts.rows.len(), whole.rows.len(), "rows at {end} bytes, width {width}");
+          for (i, (a, b)) in parts.rows.iter().zip(&whole.rows).enumerate() {
+            let at = format!("row {i} at {end} bytes, width {width}");
+            assert_eq!((a.pos, a.size, a.ends_with_newline), (b.pos, b.size, b.ends_with_newline), "{at}");
+            let glyphs = |row: &egui::epaint::text::PlacedRow| -> Vec<(char, egui::Pos2, f32)> {
+              row.glyphs.iter().map(|g| (g.chr, g.pos, g.line_height)).collect()
+            };
+            assert_eq!(glyphs(a), glyphs(b), "{at}");
+          }
+          assert_eq!(parts.rect, whole.rect, "the rect at {end} bytes, width {width}");
+          assert_eq!(parts.mesh_bounds, whole.mesh_bounds, "the mesh bounds at {end} bytes, width {width}");
+          assert_eq!(parts.text(), whole.text());
+        }
+      }
+      assert!(split >= 4, "the test needs jobs that shape splits, and {split} were split");
+    });
+    output.textures_delta.clear();
+  }
 
   /// Without `syntect`, a code block in a language that `egui_extras` knows still has colors.
   #[cfg(not(feature = "syntax_highlighting"))]

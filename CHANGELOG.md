@@ -20,6 +20,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   highlighted every code block of the reply. Now a code block that does not change gets no highlight, and a code
   block that grows highlights only its new lines. A 10 KB code block that streams in costs 3.4 ms a frame, not
   17.6 ms.
+- A long document on the whole-document path, such as a reply of prose, lists and code blocks, no longer gets
+  shaped whole on each frame that it changes. The label shapes it in parts of about 1 KB that egui caches, and it
+  splits only after a `\n` that ends a section, so the rows are the rows of the whole document. A reply that grows
+  shapes only its last part again: 100 KB of prose costs 0.36 ms a frame, not 10.9 ms.
 
 ## [0.2.1] - 2026-12-03
 

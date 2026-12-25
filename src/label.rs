@@ -1485,10 +1485,7 @@ impl<'a> MarkdownLabel<'a> {
     }
     let section_to_token = mapped_sections.as_deref().unwrap_or(section_to_token);
     probe::count!(GalleyShaped);
-    let galley = {
-      probe::scope!("md::shape");
-      ui.fonts_mut(|f| f.layout_job(job))
-    };
+    let galley = crate::layout::shape(ui, job);
     probe::scope!("md::paint");
     // A rule or an inline widget paints over the galley, so it shows only after the text before it shows.
     let shown = |char_index: usize| built.is_empty() || shown_after_map(&galley.job, &built, char_index);

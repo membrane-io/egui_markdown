@@ -484,3 +484,30 @@ fn a_plain_scrolling_code_block_follows_the_code_color() {
   let change = |ctx: &Context| ctx.all_styles_mut(|style| style.visuals.code.text_color = Some(Color32::RED));
   assert_follows_change("code color", show, change, show);
 }
+
+/// On the whole-document path, the label lays out a reply again on each frame that the reply grows. It shapes a long
+/// reply in parts that egui caches, so the rows before the end are the rows of the last frame, and egui shapes only
+/// the end again.
+#[test]
+fn a_long_reply_that_grows_shapes_only_its_end() {
+  let mut reply = String::new();
+  for i in 0..200 {
+    reply.push_str(&format!("Paragraph {i} of a long reply, with **bold** text and `code`.\n\n"));
+  }
+  let ctx = Context::default();
+  let frame = |text: &str| {
+    let galleys = painted_galleys(&ctx, &|ui: &mut egui::Ui| {
+      MarkdownLabel::new(Id::NULL.with("reply"), text).heal(true).show(ui);
+    });
+    galleys.into_iter().max_by_key(|galley| galley.rows.len()).expect("the label paints a galley")
+  };
+  let before = frame(&reply);
+  reply.push_str("One more");
+  let after = frame(&reply);
+  let shared = after.rows.iter().zip(&before.rows).filter(|(a, b)| std::sync::Arc::ptr_eq(&a.row, &b.row)).count();
+  assert!(
+    shared * 10 >= before.rows.len() * 9,
+    "{shared} of {} rows are the rows of the last frame",
+    before.rows.len()
+  );
+}
