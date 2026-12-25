@@ -12,6 +12,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `profiling` feature, off by default. It adds [`profiling`](https://docs.rs/profiling) scopes to the heal,
   the parse, the layout, the shape and the paint of a label, and cache counters for a tool that measures the
   label in each frame.
+- `preload_code_languages`, which prepares the syntect syntax of each language that it gets. syntect prepares a
+  syntax the first time that it highlights the language, which takes about 10 ms, so the first code block in a
+  language took one long frame. An app can call the function on a thread at its start.
 
 ### Fixed
 

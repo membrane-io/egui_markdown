@@ -138,4 +138,6 @@ pub use style::{
 pub use types::{Alignment, ImageLink, Markdown, TableData, Token, TokenStyle};
 
 #[cfg(feature = "syntax_highlighting")]
+pub use layout::preload_code_languages;
+#[cfg(feature = "syntax_highlighting")]
 pub use theme::{code_theme, set_code_themes};

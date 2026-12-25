@@ -1046,7 +1046,10 @@ mod syntect_code {
 
   #[cfg(not(feature = "extra_syntaxes"))]
   fn syntax_set() -> &'static SyntaxSet {
-    static SYNTAX_SET: LazyLock<SyntaxSet> = LazyLock::new(SyntaxSet::load_defaults_newlines);
+    static SYNTAX_SET: LazyLock<SyntaxSet> = LazyLock::new(|| {
+      crate::probe::scope!("md::load_syntaxes");
+      SyntaxSet::load_defaults_newlines()
+    });
     &SYNTAX_SET
   }
 
@@ -1054,13 +1057,18 @@ mod syntect_code {
   /// to the syntect syntaxes.
   #[cfg(feature = "extra_syntaxes")]
   fn syntax_set() -> &'static SyntaxSet {
-    static SYNTAX_SET: LazyLock<SyntaxSet> = LazyLock::new(two_face::syntax::extra_newlines);
+    static SYNTAX_SET: LazyLock<SyntaxSet> = LazyLock::new(|| {
+      crate::probe::scope!("md::load_syntaxes");
+      two_face::syntax::extra_newlines()
+    });
     &SYNTAX_SET
   }
 
   fn theme_set() -> &'static syntect::highlighting::ThemeSet {
-    static THEME_SET: LazyLock<syntect::highlighting::ThemeSet> =
-      LazyLock::new(syntect::highlighting::ThemeSet::load_defaults);
+    static THEME_SET: LazyLock<syntect::highlighting::ThemeSet> = LazyLock::new(|| {
+      crate::probe::scope!("md::load_themes");
+      syntect::highlighting::ThemeSet::load_defaults()
+    });
     &THEME_SET
   }
 
@@ -1201,6 +1209,32 @@ mod syntect_code {
       s.push(' ');
       s.push_str(unpadded_line_with_opt_nl);
       s
+    }
+  }
+
+  /// Lines with the constructs of most languages, so that a preload prepares the rules that a code block uses
+  /// first: names, calls, numbers, strings, comments and blocks.
+  const PRELOAD_SAMPLE: &str = " fn main(n: u64) -> u64 {\n     let s = \"text\"; // comment\n     match n { 0 | 1 => 'c', _ => 2.5 }\n     /* block */ x = [1, 2] # comment\n }\n";
+
+  /// Load the syntaxes and the themes of syntect, and prepare the syntax of each language in `languages`, such as
+  /// `"rust"` or `"python"`.
+  ///
+  /// syntect prepares the syntax of a language the first time that it highlights the language, and that takes about
+  /// 10 ms. A label that shows the first code block in a language then takes one long frame. Call this function
+  /// once at the start of the app, on a thread other than the UI thread, with the languages that the app expects.
+  /// Each step happens once in a process. A label that needs a syntax while this function prepares it waits for it.
+  /// A language that syntect does not know is ignored.
+  pub fn preload_code_languages(languages: &[&str]) {
+    crate::probe::scope!("md::preload_code_languages");
+    let ss = syntax_set();
+    let theme = &theme_set().themes["base16-ocean.dark"];
+    for language in languages {
+      if let Some(syntax) = ss.find_syntax_by_token(effective_code_language(language)) {
+        let mut lines = HighlightLines::new(syntax, theme);
+        for line in PRELOAD_SAMPLE.lines() {
+          let _ = lines.highlight_line(line, ss);
+        }
+      }
     }
   }
 
@@ -1636,6 +1670,19 @@ mod syntect_code {
       assert!(lines <= 2, "a layout after one new line highlighted {lines} lines");
     }
 
+    /// A preload prepares syntaxes and changes no highlight. It ignores a language that syntect does not know.
+    #[test]
+    fn a_preload_changes_no_highlight() {
+      let ctx = Context::default();
+      let mut output = ctx.run_ui(RawInput::default(), |ui| {
+        let code = " fn main() {\n     let s = \"text\"; // comment\n }";
+        let before = highlight_code(ui, code, "python", 14.0, None);
+        preload_code_languages(&["python", "no-such-language"]);
+        assert_eq!(highlight_code(ui, code, "python", 14.0, None), before);
+      });
+      output.textures_delta.clear();
+    }
+
     /// The cached job of each prefix of a code block, streamed a byte at a time, is the job of a highlight of the
     /// whole prefix. The code has a comment over several lines, a string, blank lines and `\r\n` line endings.
     #[test]
@@ -1737,6 +1784,8 @@ mod syntect_code {
     }
   }
 }
+#[cfg(feature = "syntax_highlighting")]
+pub use syntect_code::preload_code_languages;
 #[cfg(feature = "syntax_highlighting")]
 pub(crate) use syntect_code::{inline_code_job, scrolling_code_galley, theme_identity_ptr, StreamingCodeCache};
 
