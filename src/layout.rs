@@ -671,7 +671,7 @@ pub fn build_layout(
           let lang = language.as_deref().unwrap_or(style_ref.default_code_language.as_str());
           let padded_text = pad_code_body(text);
 
-          let highlighted_job = highlight_code(ui, &padded_text, lang, code_font_size, code_theme);
+          let highlighted_job = inline_code_job(ui, text, &padded_text, lang, code_font_size, code_theme);
 
           let start_char = job.text.chars().count();
           // In a list item, every line starts at the x of the item text. The marker before the block, the empty
@@ -1060,6 +1060,8 @@ mod syntect_code {
     padded_line: &str,
     font: &CodeFont,
   ) -> (ParseState, HighlightState) {
+    #[cfg(test)]
+    HIGHLIGHTED_LINES.set(HIGHLIGHTED_LINES.get() + 1);
     let mut h = HighlightLines::from_state(theme, highlight_state.clone(), parse_state.clone());
     match h.highlight_line(padded_line, ss) {
       Ok(ranges) => {
@@ -1076,6 +1078,12 @@ mod syntect_code {
     }
   }
 
+  #[cfg(test)]
+  thread_local! {
+    /// The number of lines that syntect highlighted on this thread.
+    static HIGHLIGHTED_LINES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+  }
+
   fn pad_unpadded_line_with_ending(unpadded_line_with_opt_nl: &str) -> String {
     if let Some(content) = unpadded_line_with_opt_nl.strip_suffix('\n') {
       let mut s = String::with_capacity(content.len() + 2);
@@ -1088,6 +1096,176 @@ mod syntect_code {
       s.push(' ');
       s.push_str(unpadded_line_with_opt_nl);
       s
+    }
+  }
+
+  /// The highlighted job of a code block in a galley, kept so that the next layout of the block, or of the block
+  /// with more lines, highlights only its new lines.
+  #[derive(Clone)]
+  struct InlineCodeEntry {
+    identity_hash: u64,
+    source: Arc<str>,
+    /// The byte length of the lines at the start of `source` that `frozen_job` holds. The padded body ends its
+    /// last line without a newline, so a line is frozen only when a line comes after it.
+    frozen_len: usize,
+    /// The syntect state after the frozen lines. `None` for a language that syntect does not know, whose entry
+    /// serves the same source only.
+    states: Option<(ParseState, HighlightState)>,
+    frozen_job: Arc<LayoutJob>,
+    job: Arc<LayoutJob>,
+  }
+
+  /// The code blocks that the labels of a context highlighted last, the newest at the end.
+  #[derive(Clone, Default)]
+  struct InlineCodeCache(Vec<InlineCodeEntry>);
+
+  /// The number of code blocks that an [`InlineCodeCache`] keeps.
+  const INLINE_CODE_CACHE_LEN: usize = 32;
+
+  /// The line of `pad_code_body` for the source line `line`, without its line ending, as `str::lines` gives it.
+  fn padded_line(line: &str, newline: bool) -> String {
+    let mut padded = String::with_capacity(line.len() + 2);
+    padded.push(' ');
+    padded.push_str(line);
+    if newline {
+      padded.push('\n');
+    }
+    padded
+  }
+
+  /// The highlighted job of the code `text`, which is `highlight_code` of `padded`, the `pad_code_body` of
+  /// `text`. The labels of a context share the jobs of their last code blocks. The whole-document path lays out
+  /// the document again on each frame of a stream, so a block that does not change costs no highlight, and a
+  /// block that grows highlights its new lines only.
+  pub(crate) fn inline_code_job(
+    ui: &Ui,
+    text: &str,
+    padded: &str,
+    language: &str,
+    code_font_size: f32,
+    code_theme: CodeThemeArg<'_>,
+  ) -> LayoutJob {
+    use std::hash::{Hash, Hasher};
+    crate::probe::scope!("md::highlight");
+
+    let font = CodeFont::new(ui, code_font_size);
+    let dark_mode = ui.visuals().dark_mode;
+    let identity_hash = {
+      let mut hasher = std::collections::hash_map::DefaultHasher::new();
+      language.hash(&mut hasher);
+      code_font_size.to_bits().hash(&mut hasher);
+      font.bold.hash(&mut hasher);
+      dark_mode.hash(&mut hasher);
+      theme_identity_ptr(ui, code_theme).hash(&mut hasher);
+      hasher.finish()
+    };
+    let cache_id = egui::Id::unique("egui_markdown_inline_code");
+    let mut cache = ui.data_mut(|d| std::mem::take(d.get_temp_mut_or_default::<InlineCodeCache>(cache_id)));
+
+    // The entry of the same source, else the entry with the longest frozen start of `text`. An entry with no
+    // frozen line saves no highlight, so it serves its own source only.
+    let found =
+      cache.0.iter().rposition(|e| e.identity_hash == identity_hash && e.source.as_ref() == text).or_else(|| {
+        let extends = |e: &InlineCodeEntry| {
+          e.identity_hash == identity_hash
+            && e.states.is_some()
+            && e.frozen_len > 0
+            && text.len() > e.frozen_len
+            && text.as_bytes()[..e.frozen_len] == e.source.as_bytes()[..e.frozen_len]
+        };
+        cache.0.iter().enumerate().filter(|(_, e)| extends(e)).max_by_key(|(_, e)| e.frozen_len).map(|(i, _)| i)
+      });
+    let previous = found.map(|i| cache.0.remove(i));
+
+    let entry = match previous {
+      Some(entry) if entry.source.as_ref() == text => entry,
+      previous => {
+        let ss = syntax_set();
+        let installed = crate::theme::code_theme(ui.ctx(), dark_mode);
+        let syn_theme = resolve_syntect_theme(dark_mode, code_theme, &installed);
+        match ss.find_syntax_by_token(effective_code_language(language)) {
+          Some(syntax) => extend_inline_code(previous, text, identity_hash, syntax, syn_theme, ss, &font),
+          None => {
+            let job = Arc::new(highlight_code(ui, padded, language, code_font_size, code_theme));
+            InlineCodeEntry {
+              identity_hash,
+              source: Arc::from(text),
+              frozen_len: 0,
+              states: None,
+              frozen_job: Arc::default(),
+              job,
+            }
+          }
+        }
+      }
+    };
+    let job = (*entry.job).clone();
+    cache.0.push(entry);
+    if cache.0.len() > INLINE_CODE_CACHE_LEN {
+      cache.0.remove(0);
+    }
+    ui.data_mut(|d| d.insert_temp(cache_id, cache));
+    job
+  }
+
+  /// The entry of `text`, from the frozen lines of `previous` when it has them, with each new line highlighted.
+  fn extend_inline_code(
+    previous: Option<InlineCodeEntry>,
+    text: &str,
+    identity_hash: u64,
+    syntax: &syntect::parsing::SyntaxReference,
+    syn_theme: &syntect::highlighting::Theme,
+    ss: &SyntaxSet,
+    font: &CodeFont,
+  ) -> InlineCodeEntry {
+    let (mut frozen_len, (mut parse_state, mut highlight_state), mut frozen_job) = match previous {
+      Some(InlineCodeEntry { frozen_len, states: Some(states), frozen_job, .. }) => {
+        (frozen_len, states, Arc::unwrap_or_clone(frozen_job))
+      }
+      _ => {
+        let highlighter = Highlighter::new(syn_theme);
+        let states = (ParseState::new(syntax), HighlightState::new(&highlighter, ScopeStack::new()));
+        (0, states, LayoutJob { text: String::new(), ..Default::default() })
+      }
+    };
+    // Freeze each line that a line comes after, as `str::lines` splits the text.
+    while let Some(newline) = text[frozen_len..].find('\n').map(|i| frozen_len + i) {
+      if newline + 1 == text.len() {
+        break;
+      }
+      let line = &text[frozen_len..newline];
+      let line = line.strip_suffix('\r').unwrap_or(line);
+      (parse_state, highlight_state) = highlight_padded_line_into(
+        syn_theme,
+        &parse_state,
+        &highlight_state,
+        ss,
+        &mut frozen_job,
+        &padded_line(line, true),
+        font,
+      );
+      frozen_len = newline + 1;
+    }
+    // The last line, without its line ending. An empty block is one empty line, as `pad_code_body` makes it.
+    let tail = &text[frozen_len..];
+    let tail = tail.strip_suffix('\n').map_or(tail, |line| line.strip_suffix('\r').unwrap_or(line));
+    let mut job = frozen_job.clone();
+    let _ = highlight_padded_line_into(
+      syn_theme,
+      &parse_state,
+      &highlight_state,
+      ss,
+      &mut job,
+      &padded_line(tail, false),
+      font,
+    );
+    InlineCodeEntry {
+      identity_hash,
+      source: Arc::from(text),
+      frozen_len,
+      states: Some((parse_state, highlight_state)),
+      frozen_job: Arc::new(frozen_job),
+      job: Arc::new(job),
     }
   }
 
@@ -1312,6 +1490,66 @@ mod syntect_code {
     use egui::{vec2, Context, RawInput, Rect, UiBuilder};
     use std::fmt::Write as _;
 
+    /// The number of lines that syntect highlights in a layout of `markdown` on the whole-document path.
+    fn lines_highlighted_by_layout(ctx: &Context, markdown: &str) -> usize {
+      let tokens = crate::parse(markdown).tokens;
+      let mut lines = 0;
+      let mut output = ctx.run_ui(RawInput::default(), |ui| {
+        HIGHLIGHTED_LINES.set(0);
+        let style = crate::MarkdownStyle::default();
+        let font = FontId::proportional(14.0);
+        let _ = crate::layout::build_layout(
+          ui,
+          &tokens,
+          font,
+          Color32::WHITE,
+          None,
+          f32::INFINITY,
+          false,
+          None,
+          false,
+          &style,
+          None,
+        );
+        lines = HIGHLIGHTED_LINES.get();
+      });
+      output.textures_delta.clear();
+      lines
+    }
+
+    /// The whole-document path lays out the document again on each frame of a stream. A code block that grows by
+    /// a line then highlights only its new line and the line before it, and a code block that does not change
+    /// highlights no line.
+    #[test]
+    fn a_growing_code_block_highlights_only_its_new_lines() {
+      let ctx = Context::default();
+      let body = growing_body(200);
+      let before = format!("Intro.\n\n```rust\nfn a() {{}}\n```\n\nMore.\n\n```rust\n{body}```\n");
+      lines_highlighted_by_layout(&ctx, &before);
+      let grown = format!("{}    log.insert(seq)\n```\n", before.strip_suffix("```\n").unwrap());
+      let lines = lines_highlighted_by_layout(&ctx, &grown);
+      assert!(lines <= 2, "a layout after one new line highlighted {lines} lines");
+    }
+
+    /// The cached job of each prefix of a code block, streamed a byte at a time, is the job of a highlight of the
+    /// whole prefix. The code has a comment over several lines, a string, blank lines and `\r\n` line endings.
+    #[test]
+    fn the_cached_job_of_a_streamed_code_block_matches_a_full_highlight() {
+      let code = "/* a comment\r\n over lines */\nfn main() {\n\n    let s = \"text\";\r\n}\n\n";
+      let ctx = Context::default();
+      let mut output = ctx.run_ui(RawInput::default(), |ui| {
+        for language in ["rust", "no-such-language"] {
+          for end in (0..=code.len()).filter(|&end| code.is_char_boundary(end)) {
+            let text = &code[..end];
+            let padded = crate::layout::pad_code_body(text);
+            let cached = inline_code_job(ui, text, &padded, language, 14.0, None);
+            assert_eq!(cached, highlight_code(ui, &padded, language, 14.0, None), "{language} {text:?}");
+          }
+        }
+      });
+      output.textures_delta.clear();
+    }
+
     fn growing_body(n: usize) -> String {
       let mut body = String::from("fn claim(log: &Log, seq: u64) -> Result<(), ClaimError> {\n");
       for idx in 0..n {
@@ -1395,9 +1633,20 @@ mod syntect_code {
   }
 }
 #[cfg(feature = "syntax_highlighting")]
-pub use syntect_code::highlight_code;
-#[cfg(feature = "syntax_highlighting")]
-pub(crate) use syntect_code::{scrolling_code_galley, theme_identity_ptr, StreamingCodeCache};
+pub(crate) use syntect_code::{inline_code_job, scrolling_code_galley, theme_identity_ptr, StreamingCodeCache};
+
+/// The highlighted job of the code `text`, whose `pad_code_body` is `padded`.
+#[cfg(not(feature = "syntax_highlighting"))]
+fn inline_code_job(
+  ui: &Ui,
+  _text: &str,
+  padded: &str,
+  language: &str,
+  code_font_size: f32,
+  code_theme: CodeThemeArg<'_>,
+) -> LayoutJob {
+  highlight_code(ui, padded, language, code_font_size, code_theme)
+}
 
 /// The [`LayoutJob`] of the code `body`, highlighted for `language` by the small built-in highlighter of
 /// `egui_extras`, because the crate has no `syntect`.

@@ -13,6 +13,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the parse, the layout, the shape and the paint of a label, and cache counters for a tool that measures the
   label in each frame.
 
+### Fixed
+
+- A code block in the galley, as without `scroll_code_blocks`, no longer gets a full syntect highlight on each
+  layout. The whole-document path lays out the document again on each frame of a stream, so each frame
+  highlighted every code block of the reply. Now a code block that does not change gets no highlight, and a code
+  block that grows highlights only its new lines. A 10 KB code block that streams in costs 3.4 ms a frame, not
+  17.6 ms.
+
 ## [0.2.1] - 2026-12-03
 
 This release fixes the layout of many blocks, and in a few places it changes what `parse()` gives and how the
