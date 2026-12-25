@@ -58,3 +58,7 @@ required-features = ["images"]
 name = "markdown"
 harness = false
 
+[[bench]]
+name = "streaming_replay"
+harness = false
+

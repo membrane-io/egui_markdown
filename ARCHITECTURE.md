@@ -162,3 +162,10 @@ feature, as the other slow showcase tests run.
   They guard the incremental parse and the skipped hashes.
 - `render_scroll_code_steady_state` and `render_scroll_code_streaming_append`: a scrolling code block that
   does not change, and one that grows.
+
+`benches/streaming_replay.rs` is not a Criterion benchmark. It replays fixed documents into a label, 16 bytes a
+frame, and prints the median, the p95, the p99 and the maximum time of a frame, and the median of the first and
+of the last tenth of the stream, for prose of 1, 10 and 100 KB, a large code block, a wide table, nested lists,
+images, unclosed markers and mixed documents. A last tenth that is much larger than the first tenth shows a cost
+that grows with the document while only its end changes. With `--features profiling`, it also prints the cache
+counters of each scenario.
