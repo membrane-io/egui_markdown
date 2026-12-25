@@ -52,6 +52,7 @@ the text misses all caches on each frame.
 | `BlockSize` | `id.with(("block_sz", index))` | `hash_block` (the token, the style and the font), the frame key and the available width | Render and paint of a table, an image or a scrolling code block outside the view. A block with an image that loads keeps the URLs of its loading images in the entry. The label asks for them on each frame that it culls the block, and lays out the block once one of them has loaded or failed. |
 | `StreamingCodeCache` | `id.with(("code_block", index)).with("code_galley")` | The language, the code font size, dark mode, `pixels_per_point`, the code theme and the fonts epoch, and then the source | Syntect highlighting of a scrolling code block. |
 | `InlineCodeCache` | `Id::unique("egui_markdown_inline_code")`, one for each context | The language, the code font size, the bold code family, dark mode and the code theme, and then the source | Syntect highlighting of a code block in a galley. It keeps every block of the last two passes that used it, so that a layout that reads more blocks than it keeps does not drop each block just before it reads it, and the last 32 other blocks. The entry of a source that a new source starts with gives the syntect state after its lines, so a block that grows highlights only its new lines. |
+| `ShapeCache` | `Id::unique("egui_markdown_shape")`, one for each context | The whole job, compared, not hashed, and the fonts epoch and `pixels_per_point` | The split, the shape and the join of a long job that did not change. It keeps the galley of each part, so that a job that changes after a pause shapes only its changed parts, also after egui dropped the galleys of the parts that no pass used. It keeps the entries of the last two passes. |
 | `FontsEpoch` | `Id::unique` of the viewport id | none | Nothing. It holds the fonts epoch of the viewport, which the frame key and the code block keys hold. |
 
 Without the `syntax_highlighting` feature, `CachedCodeBlock` replaces `StreamingCodeCache`, and its key holds
@@ -98,9 +99,13 @@ lays out a small probe job once per pass, and gives a new epoch when egui return
 - **`layout::shape` shapes a long job in parts.** For a job of 2 KB or more with no row limit, it splits after a
   `\n` that ends a section, at least each 1 KB, and egui caches each part. A section that starts at a split, such
   as the empty section that indents a list item, goes to the next part. Each part but the last ends with its
-  `\n`, and `shape` removes the empty row that egui adds after it. `Galley::concat` joins the parts, and `shape`
-  sets back the x of each row, which `concat` rounds. `a_job_shaped_in_parts_matches_the_whole_job` checks that
-  the rows, the glyphs and the bounds are the rows, the glyphs and the bounds of the whole job.
+  `\n`, and `shape` removes the empty row that egui adds after it. It does not split after a section with a right
+  background margin, because egui adds that margin to the row after it. `Galley::concat` joins the parts, and
+  `shape` sets back the x of each row, which `concat` rounds, and the rect of the whole job, from the rect of each
+  part. `a_job_shaped_in_parts_matches_the_whole_job` checks that the rows, the glyphs and the bounds are the
+  rows, the glyphs and the bounds of the whole job, at six scales and four widths. At a fractional scale, the
+  bottom of the rect can differ by 1/32 point, because egui rounds it from a row height that the parts hold only
+  rounded.
 - **`map_job` runs after the caches.** The cached job is the job before the map, so a map can change on
   each frame at no layout cost.
 - **`Token` is at most 88 bytes.** A long document has thousands of tokens, so the size of a token sets

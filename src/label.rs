@@ -193,7 +193,7 @@ struct FontsEpoch {
 /// by all viewports, but egui keeps a galley cache for each viewport, so each viewport has its own probe.
 ///
 /// TODO(egui#3023): read a generation counter of the fonts if egui adds one, and remove the probe.
-fn fonts_epoch(ctx: &Context) -> u64 {
+pub(crate) fn fonts_epoch(ctx: &Context) -> u64 {
   let id = fonts_epoch_id(ctx);
   let pass = ctx.cumulative_pass_nr();
   let previous = ctx.data(|d| d.get_temp::<FontsEpoch>(id));

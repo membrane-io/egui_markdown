@@ -600,38 +600,128 @@ pub(crate) fn shape(ui: &Ui, job: LayoutJob) -> Arc<Galley> {
   if ends.len() < 2 {
     return ui.fonts_mut(|f| f.layout_job(job));
   }
-  let job = Arc::new(job);
-  let mut galleys = Vec::with_capacity(ends.len());
-  let (mut start, mut section) = (0, 0);
-  for (i, &end) in ends.iter().enumerate() {
-    let mut sections = Vec::new();
-    // A section that starts at the end of a part, such as an empty section with the indent of a list item, is in
-    // the next part, because it applies to the row after the `\n`.
-    let last = i + 1 == ends.len();
-    while let Some(s) = job.sections.get(section).filter(|s| s.byte_range.start.0 < end || last) {
-      let range = ByteIndex(s.byte_range.start.0 - start)..ByteIndex(s.byte_range.end.0 - start);
-      sections.push(egui::text::LayoutSection { byte_range: range, ..s.clone() });
-      section += 1;
+  // A galley holds positions in the font atlas and pixel sizes, so an entry holds the fonts epoch and the scale.
+  let context = (crate::label::fonts_epoch(ui.ctx()), ui.ctx().pixels_per_point().to_bits());
+  let pass = ui.ctx().cumulative_pass_nr();
+  let cache_id = egui::Id::unique("egui_markdown_shape");
+  let mut cache = ui.data_mut(|d| std::mem::take(d.get_temp_mut_or_default::<ShapeCache>(cache_id)));
+
+  // A comparison, not a hash: a text that grew differs in its length, and a text that did not change compares as
+  // fast as memory reads.
+  let galley = if let Some(entry) = cache.0.iter_mut().find(|e| e.context == context && *e.galley.job == job) {
+    entry.used_in_pass = pass;
+    Arc::clone(&entry.galley)
+  } else {
+    let job = Arc::new(job);
+    let mut parts = Vec::with_capacity(ends.len());
+    let mut joined = Vec::with_capacity(ends.len());
+    let (mut start, mut section) = (0, 0);
+    for (i, &end) in ends.iter().enumerate() {
+      // A section that starts at the end of a part, such as an empty section with the indent of a list item, is in
+      // the next part, because it applies to the row after the `\n`.
+      let last = i + 1 == ends.len();
+      let first_section = section;
+      while job.sections.get(section).is_some_and(|s| s.byte_range.start.0 < end || last) {
+        section += 1;
+      }
+      let sections = &job.sections[first_section..section];
+      // The part at this place in an earlier join, if it holds the same text and sections.
+      let cached = cache
+        .0
+        .iter()
+        .filter(|e| e.context == context)
+        .filter_map(|e| e.parts.get(i))
+        .find(|part| part_matches(&job, start..end, sections, i == 0, &part.job))
+        .cloned();
+      let galley = cached.unwrap_or_else(|| {
+        let part = LayoutJob {
+          text: job.text[start..end].to_owned(),
+          sections: sections
+            .iter()
+            .map(|s| {
+              let range = ByteIndex(s.byte_range.start.0 - start)..ByteIndex(s.byte_range.end.0 - start);
+              egui::text::LayoutSection { byte_range: range, ..s.clone() }
+            })
+            .collect(),
+          wrap: job.wrap,
+          first_row_min_height: if i == 0 { job.first_row_min_height } else { 0.0 },
+          break_on_newline: job.break_on_newline,
+          halign: job.halign,
+          justify: job.justify,
+          round_output_to_gui: job.round_output_to_gui,
+          keep_trailing_whitespace: job.keep_trailing_whitespace,
+        };
+        ui.fonts_mut(|f| f.layout_job(part))
+      });
+      joined.push(if last { Arc::clone(&galley) } else { without_last_empty_row(Arc::clone(&galley)) });
+      parts.push(galley);
+      start = end;
     }
-    let part = LayoutJob {
-      text: job.text[start..end].to_owned(),
-      sections,
-      wrap: job.wrap,
-      first_row_min_height: if i == 0 { job.first_row_min_height } else { 0.0 },
-      break_on_newline: job.break_on_newline,
-      halign: job.halign,
-      justify: job.justify,
-      round_output_to_gui: job.round_output_to_gui,
-      keep_trailing_whitespace: job.keep_trailing_whitespace,
-    };
-    let galley = ui.fonts_mut(|f| f.layout_job(part));
-    galleys.push(if last { galley } else { without_last_empty_row(galley) });
-    start = end;
-  }
-  let mut galley = Galley::concat(job, &galleys, ui.ctx().pixels_per_point());
+    let galley = Arc::new(join_parts(job, &joined, ui.ctx().pixels_per_point()));
+    cache.0.push(ShapeEntry { context, galley: Arc::clone(&galley), parts, used_in_pass: pass });
+    galley
+  };
+  // An entry that the last pass did not use belongs to a job that no label shows now.
+  cache.0.retain(|e| e.used_in_pass + 1 >= pass);
+  ui.data_mut(|d| d.insert_temp(cache_id, cache));
+  galley
+}
+
+/// The galleys that [`shape`] made of the long jobs of the last two passes, and the galleys of their parts.
+///
+/// egui keeps a galley in its cache only while a pass uses it. A label that does not change gets its galley from
+/// this cache, not from egui, so egui drops the galleys of the parts. This cache keeps them, so that when the text
+/// changes again after a pause, as a streamed reply does, only the parts that changed are shaped again.
+#[derive(Clone, Default)]
+struct ShapeCache(Vec<ShapeEntry>);
+
+#[derive(Clone)]
+struct ShapeEntry {
+  /// The fonts epoch and the bits of `pixels_per_point` of the galleys.
+  context: (u64, u32),
+  galley: Arc<Galley>,
+  /// The galley of each part, with the empty row after its `\n`.
+  parts: Vec<Arc<Galley>>,
+  /// `Context::cumulative_pass_nr` of the last pass that used the entry.
+  used_in_pass: u64,
+}
+
+/// Whether `part` is the job of the bytes `range` of `job`, with its `sections`, without a copy of them.
+fn part_matches(
+  job: &LayoutJob,
+  range: std::ops::Range<usize>,
+  sections: &[egui::text::LayoutSection],
+  first: bool,
+  part: &LayoutJob,
+) -> bool {
+  let start = range.start;
+  part.text.as_str() == &job.text[range]
+    && part.sections.len() == sections.len()
+    && part.sections.iter().zip(sections).all(|(a, b)| {
+      a.byte_range.start.0 + start == b.byte_range.start.0
+        && a.byte_range.end.0 + start == b.byte_range.end.0
+        && a.leading_space == b.leading_space
+        && a.wrap_indent == b.wrap_indent
+        && a.format == b.format
+    })
+    && part.wrap == job.wrap
+    && part.first_row_min_height == if first { job.first_row_min_height } else { 0.0 }
+    && part.break_on_newline == job.break_on_newline
+    && part.halign == job.halign
+    && part.justify == job.justify
+    && part.round_output_to_gui == job.round_output_to_gui
+    && part.keep_trailing_whitespace == job.keep_trailing_whitespace
+}
+
+/// Join the galleys of the parts of `job` as egui joins the galleys of its paragraphs, with the x of each row and the
+/// rect that the layout of the whole job gives.
+fn join_parts(job: Arc<LayoutJob>, parts: &[Arc<Galley>], pixels_per_point: f32) -> Galley {
+  use egui::emath::GuiRounding as _;
+
+  let mut galley = Galley::concat(job, parts, pixels_per_point);
   // `concat` rounds the x of each row to a pixel, and the layout of the whole job does not. A row that a wrap
   // indents by a fraction of a pixel then keeps its x.
-  let xs = galleys.iter().flat_map(|part| part.rows.iter().map(|row| row.pos.x));
+  let xs = parts.iter().flat_map(|part| part.rows.iter().map(|row| row.pos.x));
   for (row, x) in galley.rows.iter_mut().zip(xs) {
     row.pos.x = x;
   }
@@ -639,7 +729,21 @@ pub(crate) fn shape(ui: &Ui, job: LayoutJob) -> Arc<Galley> {
     .rows
     .iter()
     .fold(egui::Rect::NOTHING, |bounds, row| bounds | row.visuals.mesh_bounds.translate(row.pos.to_vec2()));
-  Arc::new(galley)
+  // The rect of the whole job is the union of the rects of the parts, each at the y of its first row. egui rounds the
+  // rect of each part as it rounds the rect of the whole job, from the rows before it rounds them.
+  let mut rect = egui::Rect::ZERO;
+  let mut first_row = 0;
+  for part in parts {
+    if let (Some(placed), Some(own)) = (galley.rows.get(first_row), part.rows.first()) {
+      rect |= part.rect.translate(egui::vec2(0.0, placed.pos.y - own.pos.y));
+    }
+    first_row += part.rows.len();
+  }
+  // The y of a part is a whole pixel, which is not on the grid of the rounded rect at a fractional scale. egui rounds
+  // the bottom of the rect of the whole job from the height of its last row before it rounds that height, and the
+  // part holds only the rounded height, so at a fractional scale the bottom can differ by 1/32 point.
+  galley.rect = if galley.job.round_output_to_gui { rect.round_ui() } else { rect };
+  galley
 }
 
 /// The byte ends of the parts of `job` for [`shape`]: each part ends after a `\n` that ends a section, and holds at
@@ -660,7 +764,9 @@ fn part_ends(job: &LayoutJob) -> Vec<usize> {
       return vec![len];
     }
     previous_end = to;
-    if from < to && to - start >= PART_BYTES && to < len && job.text.as_bytes()[to - 1] == b'\n' {
+    // egui adds the right margin of the background of a section to the row after it, which a part does not know.
+    let margin = section.format.background_margin.right != 0;
+    if from < to && !margin && to - start >= PART_BYTES && to < len && job.text.as_bytes()[to - 1] == b'\n' {
       ends.push(to);
       start = to;
     }
@@ -1883,11 +1989,8 @@ pub(crate) fn plain_code_theme(style: &egui::Style) -> egui_extras::syntax_highl
 mod section_tests {
   use super::*;
 
-  /// [`shape`] splits a long job in parts. The galley of the parts has the rows, the glyphs and the size of the
-  /// galley of the whole job, at each width and at each prefix of the text, as a stream shows it. The text holds
-  /// each example document: rules, task lists, lists, quotes, code blocks, tables, headings and blank rows.
-  #[test]
-  fn a_job_shaped_in_parts_matches_the_whole_job() {
+  /// A document with each example document, task lists, rules and rows that end in inline code.
+  fn long_document() -> String {
     let mut doc = String::new();
     for text in [
       include_str!("../examples/markdown/showcase.md"),
@@ -1900,39 +2003,153 @@ mod section_tests {
       doc.push_str(text);
       doc.push_str("\n\n- [x] done\n- [ ] open\n\n---\n\n");
     }
+    for i in 0..60 {
+      let _ = std::fmt::Write::write_fmt(
+        &mut doc,
+        format_args!("Line {i} ends in `code {i}`  \nnext line with *em* `c`\n\n"),
+      );
+    }
+    doc
+  }
+
+  /// The difference between the galley that [`shape`] gives for `job` and the galley of the whole job, if any.
+  fn shape_differs(ui: &Ui, job: LayoutJob) -> Option<String> {
+    let whole = ui.fonts_mut(|f| f.layout_job(job.clone()));
+    let parts = shape(ui, job);
+    if parts.rows.len() != whole.rows.len() {
+      return Some(format!("{} rows, not {}", parts.rows.len(), whole.rows.len()));
+    }
+    for (i, (a, b)) in parts.rows.iter().zip(&whole.rows).enumerate() {
+      if (a.pos, a.size, a.ends_with_newline) != (b.pos, b.size, b.ends_with_newline) {
+        return Some(format!("row {i}: {:?} {:?}, not {:?} {:?}", a.pos, a.size, b.pos, b.size));
+      }
+      let glyphs = |row: &egui::epaint::text::PlacedRow| -> Vec<(char, egui::Pos2, f32)> {
+        row.glyphs.iter().map(|g| (g.chr, g.pos, g.line_height)).collect()
+      };
+      if glyphs(a) != glyphs(b) {
+        return Some(format!("the glyphs of row {i}"));
+      }
+    }
+    // At a fractional scale, egui rounds the bottom of the rect from a row height that it rounds after, and that
+    // the parts no longer hold. So the bottom can differ by one step of the grid of `GuiRounding`, 1/32 point.
+    let tolerance = if ui.ctx().pixels_per_point().fract() == 0.0 { 0.0 } else { 1.0 / 32.0 };
+    let off =
+      (parts.rect.min - whole.rect.min).abs().max_elem().max((parts.rect.max - whole.rect.max).abs().max_elem());
+    if off > tolerance + 1e-4 {
+      return Some(format!(
+        "the rect {:.5?} {:.5?}, not {:.5?} {:.5?}",
+        parts.rect.min, parts.rect.max, whole.rect.min, whole.rect.max
+      ));
+    }
+    if parts.mesh_bounds != whole.mesh_bounds {
+      return Some(format!("the mesh bounds {:?}, not {:?}", parts.mesh_bounds, whole.mesh_bounds));
+    }
+    (parts.text() != whole.text()).then(|| "the text".to_owned())
+  }
+
+  /// [`shape`] splits a long job in parts. The galley of the parts has the rows, the glyphs, the rect and the mesh
+  /// bounds of the galley of the whole job, at each scale, at each width and at each prefix of the text, as a stream
+  /// shows it. A fractional scale or width rounds the x of a row and the rect. At a fractional scale the bottom of
+  /// the rect can differ by 1/32 point, and at a whole scale it is the same.
+  #[test]
+  fn a_job_shaped_in_parts_matches_the_whole_job() {
+    let doc = long_document();
+    let mut failures = Vec::new();
+    let mut split = 0;
+    for pixels_per_point in [1.0, 1.25, 1.5, 1.75, 2.0, 0.8] {
+      let ctx = egui::Context::default();
+      ctx.set_pixels_per_point(pixels_per_point);
+      let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let style = MarkdownStyle::default();
+        let font = FontId::proportional(14.0);
+        let color = ui.visuals().text_color();
+        for end in [doc.len() / 3, doc.len() / 2 + 7, doc.len()] {
+          let end = (0..=end).rev().find(|&i| doc.is_char_boundary(i)).unwrap();
+          let markdown = crate::parse(&doc[..end]);
+          for width in [f32::INFINITY, 300.0, 173.3, 90.0] {
+            let mut job =
+              build_layout(ui, &markdown.tokens, font.clone(), color, None, width, false, None, false, &style, None)
+                .job;
+            job.wrap.max_width = width;
+            split += usize::from(part_ends(&job).len() > 1);
+            if let Some(failure) = shape_differs(ui, job) {
+              failures.push(format!("scale {pixels_per_point}, {end} bytes, width {width}: {failure}"));
+            }
+          }
+        }
+      });
+      output.textures_delta.clear();
+    }
+    assert!(split >= 60, "the test needs jobs that shape splits, and {split} were split");
+    assert!(failures.is_empty(), "{} failures, the first: {:#?}", failures.len(), &failures[..failures.len().min(5)]);
+  }
+
+  /// egui adds the right margin of the background of a section to the row after it. [`shape`] does not split after
+  /// such a section, as a `map_job` that marks each row in a color with a margin makes.
+  #[test]
+  fn a_job_with_background_margins_shaped_in_parts_matches_the_whole_job() {
+    let doc = long_document();
     let ctx = egui::Context::default();
     let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
       let style = MarkdownStyle::default();
       let font = FontId::proportional(14.0);
       let color = ui.visuals().text_color();
-      let mut split = 0;
-      for end in [doc.len() / 3, doc.len() / 2 + 7, doc.len()] {
-        let end = (0..=end).rev().find(|&i| doc.is_char_boundary(i)).unwrap();
-        let markdown = crate::parse(&doc[..end]);
-        for width in [f32::INFINITY, 300.0] {
-          let mut job =
-            build_layout(ui, &markdown.tokens, font.clone(), color, None, width, false, None, false, &style, None).job;
-          job.wrap.max_width = width;
-          split += usize::from(part_ends(&job).len() > 1);
-          let whole = ui.fonts_mut(|f| f.layout_job(job.clone()));
-          let parts = shape(ui, job);
-          assert_eq!(parts.rows.len(), whole.rows.len(), "rows at {end} bytes, width {width}");
-          for (i, (a, b)) in parts.rows.iter().zip(&whole.rows).enumerate() {
-            let at = format!("row {i} at {end} bytes, width {width}");
-            assert_eq!((a.pos, a.size, a.ends_with_newline), (b.pos, b.size, b.ends_with_newline), "{at}");
-            let glyphs = |row: &egui::epaint::text::PlacedRow| -> Vec<(char, egui::Pos2, f32)> {
-              row.glyphs.iter().map(|g| (g.chr, g.pos, g.line_height)).collect()
-            };
-            assert_eq!(glyphs(a), glyphs(b), "{at}");
+      let markdown = crate::parse(&doc);
+      for width in [f32::INFINITY, 300.0] {
+        let mut job =
+          build_layout(ui, &markdown.tokens, font.clone(), color, None, width, false, None, false, &style, None).job;
+        job.wrap.max_width = width;
+        for section in &mut job.sections {
+          if job.text[section.byte_range.as_usize()].ends_with('\n') {
+            section.format.background = Color32::YELLOW;
+            section.format.background_margin = egui::Margin::symmetric(4, 0);
           }
-          assert_eq!(parts.rect, whole.rect, "the rect at {end} bytes, width {width}");
-          assert_eq!(parts.mesh_bounds, whole.mesh_bounds, "the mesh bounds at {end} bytes, width {width}");
-          assert_eq!(parts.text(), whole.text());
         }
+        assert_eq!(shape_differs(ui, job), None, "width {width}");
       }
-      assert!(split >= 4, "the test needs jobs that shape splits, and {split} were split");
     });
     output.textures_delta.clear();
+  }
+
+  /// A long job that does not change gets the galley of the last pass, and a job that grows after a pause reuses the
+  /// parts before its end, also when egui dropped their galleys from its own cache.
+  #[test]
+  fn a_long_job_that_does_not_change_keeps_its_galley() {
+    let doc = long_document();
+    let ctx = egui::Context::default();
+    let galley_of = |text: &str| {
+      let mut galley = None;
+      let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let markdown = crate::parse(text);
+        let style = MarkdownStyle::default();
+        let color = ui.visuals().text_color();
+        let mut job = build_layout(
+          ui,
+          &markdown.tokens,
+          FontId::proportional(14.0),
+          color,
+          None,
+          300.0,
+          false,
+          None,
+          false,
+          &style,
+          None,
+        )
+        .job;
+        job.wrap.max_width = 300.0;
+        galley = Some(shape(ui, job));
+      });
+      output.textures_delta.clear();
+      galley.unwrap()
+    };
+    let first = galley_of(&doc);
+    for _ in 0..3 {
+      assert!(Arc::ptr_eq(&first, &galley_of(&doc)), "a pass with the same job shaped it again");
+    }
+    let grown = galley_of(&format!("{doc}More text."));
+    let shared = grown.rows.iter().zip(&first.rows).filter(|(a, b)| Arc::ptr_eq(&a.row, &b.row)).count();
+    assert!(shared * 10 >= first.rows.len() * 9, "{shared} of {} rows are the rows before the pause", first.rows.len());
   }
 
   /// Without `syntect`, a code block in a language that `egui_extras` knows still has colors.
