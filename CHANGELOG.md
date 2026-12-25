@@ -21,12 +21,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A code block in the galley, as without `scroll_code_blocks`, no longer gets a full syntect highlight on each
   layout. The whole-document path lays out the document again on each frame of a stream, so each frame
   highlighted every code block of the reply. Now a code block that does not change gets no highlight, and a code
-  block that grows highlights only its new lines. A 10 KB code block that streams in costs 3.4 ms a frame, not
-  17.6 ms. ([#69])
+  block that grows highlights only its new lines. With the shape in parts below, a 10 KB code block that streams
+  in costs 0.5 ms a frame, not 17.4 ms. ([#69])
 - A long document on the whole-document path, such as a reply of prose, lists and code blocks, no longer gets
   shaped whole on each frame that it changes. The label shapes it in parts of about 1 KB that egui caches, and it
   splits only after a `\n` that ends a section, so the rows are the rows of the whole document. A reply that grows
-  shapes only its last part again: 100 KB of prose costs 0.36 ms a frame, not 10.9 ms. ([#69])
+  shapes only its last part again: 100 KB of prose costs 0.3 ms a frame, not 11.5 ms. A long label that does not
+  change gets the galley of the last frame, so it costs less than before too. ([#69])
 
 ## [0.2.1] - 2026-12-03
 
