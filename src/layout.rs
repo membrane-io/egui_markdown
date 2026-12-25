@@ -1,10 +1,12 @@
 //! The [`LayoutJob`] of a list of tokens.
 
+use std::sync::Arc;
+
 use egui::{
   text::LayoutJob, Align, Color32, CursorIcon, FontFamily, FontId, Response, Sense, Stroke, TextFormat, TextStyle, Ui,
 };
 
-use egui::epaint::text::ByteRangeExt as _;
+use egui::epaint::text::{ByteIndex, ByteRangeExt as _, Galley};
 
 use crate::link::LinkHandler;
 use crate::style::{InlineCodeStyle, MarkdownStyle};
@@ -580,6 +582,215 @@ pub fn needs_segmentation(
   })
 }
 
+/// The least number of bytes of text in one part of a job that [`shape`] splits.
+const PART_BYTES: usize = 1024;
+
+/// Shape `job` into a galley, as `Fonts::layout_job` does. A long job without a row limit is shaped in parts
+/// that egui caches one by one, so that a job that changes only at its end, as a streamed reply does, shapes
+/// only its last part again.
+///
+/// `build_layout` turns off the paragraph cache of egui, because egui shapes each paragraph without the `\n` that
+/// ends it, and the format of that `\n` sets the height of its row here. This split keeps each `\n`: it splits
+/// only after a `\n` that ends a section, so that no section spans two parts, and the `\n` stays at the end of the
+/// row it ends. egui adds an empty row after a part that ends with `\n`. The split removes that row, so that the
+/// rows of the parts are the rows that egui makes of the whole job.
+pub(crate) fn shape(ui: &Ui, job: LayoutJob) -> Arc<Galley> {
+  crate::probe::scope!("md::shape");
+  let ends = part_ends(&job);
+  if ends.len() < 2 {
+    return ui.fonts_mut(|f| f.layout_job(job));
+  }
+  // A galley holds positions in the font atlas and pixel sizes, so an entry holds the fonts epoch and the scale.
+  let context = (crate::label::fonts_epoch(ui.ctx()), ui.ctx().pixels_per_point().to_bits());
+  let pass = ui.ctx().cumulative_pass_nr();
+  let cache_id = egui::Id::unique("egui_markdown_shape");
+  let mut cache = ui.data_mut(|d| std::mem::take(d.get_temp_mut_or_default::<ShapeCache>(cache_id)));
+
+  // A comparison, not a hash: a text that grew differs in its length, and a text that did not change compares as
+  // fast as memory reads.
+  let galley = if let Some(entry) = cache.0.iter_mut().find(|e| e.context == context && *e.galley.job == job) {
+    entry.used_in_pass = pass;
+    Arc::clone(&entry.galley)
+  } else {
+    let job = Arc::new(job);
+    let mut parts = Vec::with_capacity(ends.len());
+    let mut joined = Vec::with_capacity(ends.len());
+    let (mut start, mut section) = (0, 0);
+    for (i, &end) in ends.iter().enumerate() {
+      // A section that starts at the end of a part, such as an empty section with the indent of a list item, is in
+      // the next part, because it applies to the row after the `\n`.
+      let last = i + 1 == ends.len();
+      let first_section = section;
+      while job.sections.get(section).is_some_and(|s| s.byte_range.start.0 < end || last) {
+        section += 1;
+      }
+      let sections = &job.sections[first_section..section];
+      // The part at this place in an earlier join, if it holds the same text and sections.
+      let cached = cache
+        .0
+        .iter()
+        .filter(|e| e.context == context)
+        .filter_map(|e| e.parts.get(i))
+        .find(|part| part_matches(&job, start..end, sections, i == 0, &part.job))
+        .cloned();
+      let galley = cached.unwrap_or_else(|| {
+        let part = LayoutJob {
+          text: job.text[start..end].to_owned(),
+          sections: sections
+            .iter()
+            .map(|s| {
+              let range = ByteIndex(s.byte_range.start.0 - start)..ByteIndex(s.byte_range.end.0 - start);
+              egui::text::LayoutSection { byte_range: range, ..s.clone() }
+            })
+            .collect(),
+          wrap: job.wrap,
+          first_row_min_height: if i == 0 { job.first_row_min_height } else { 0.0 },
+          break_on_newline: job.break_on_newline,
+          halign: job.halign,
+          justify: job.justify,
+          round_output_to_gui: job.round_output_to_gui,
+          keep_trailing_whitespace: job.keep_trailing_whitespace,
+        };
+        ui.fonts_mut(|f| f.layout_job(part))
+      });
+      joined.push(if last { Arc::clone(&galley) } else { without_last_empty_row(Arc::clone(&galley)) });
+      parts.push(galley);
+      start = end;
+    }
+    let galley = Arc::new(join_parts(job, &joined, ui.ctx().pixels_per_point()));
+    cache.0.push(ShapeEntry { context, galley: Arc::clone(&galley), parts, used_in_pass: pass });
+    galley
+  };
+  // An entry that the last pass did not use belongs to a job that no label shows now.
+  cache.0.retain(|e| e.used_in_pass + 1 >= pass);
+  ui.data_mut(|d| d.insert_temp(cache_id, cache));
+  galley
+}
+
+/// The galleys that [`shape`] made of the long jobs of the last two passes, and the galleys of their parts.
+///
+/// egui keeps a galley in its cache only while a pass uses it. A label that does not change gets its galley from
+/// this cache, not from egui, so egui drops the galleys of the parts. This cache keeps them, so that when the text
+/// changes again after a pause, as a streamed reply does, only the parts that changed are shaped again.
+#[derive(Clone, Default)]
+struct ShapeCache(Vec<ShapeEntry>);
+
+#[derive(Clone)]
+struct ShapeEntry {
+  /// The fonts epoch and the bits of `pixels_per_point` of the galleys.
+  context: (u64, u32),
+  galley: Arc<Galley>,
+  /// The galley of each part, with the empty row after its `\n`.
+  parts: Vec<Arc<Galley>>,
+  /// `Context::cumulative_pass_nr` of the last pass that used the entry.
+  used_in_pass: u64,
+}
+
+/// Whether `part` is the job of the bytes `range` of `job`, with its `sections`, without a copy of them.
+fn part_matches(
+  job: &LayoutJob,
+  range: std::ops::Range<usize>,
+  sections: &[egui::text::LayoutSection],
+  first: bool,
+  part: &LayoutJob,
+) -> bool {
+  let start = range.start;
+  part.text.as_str() == &job.text[range]
+    && part.sections.len() == sections.len()
+    && part.sections.iter().zip(sections).all(|(a, b)| {
+      a.byte_range.start.0 + start == b.byte_range.start.0
+        && a.byte_range.end.0 + start == b.byte_range.end.0
+        && a.leading_space == b.leading_space
+        && a.wrap_indent == b.wrap_indent
+        && a.format == b.format
+    })
+    && part.wrap == job.wrap
+    && part.first_row_min_height == if first { job.first_row_min_height } else { 0.0 }
+    && part.break_on_newline == job.break_on_newline
+    && part.halign == job.halign
+    && part.justify == job.justify
+    && part.round_output_to_gui == job.round_output_to_gui
+    && part.keep_trailing_whitespace == job.keep_trailing_whitespace
+}
+
+/// Join the galleys of the parts of `job` as egui joins the galleys of its paragraphs, with the x of each row and the
+/// rect that the layout of the whole job gives.
+fn join_parts(job: Arc<LayoutJob>, parts: &[Arc<Galley>], pixels_per_point: f32) -> Galley {
+  use egui::emath::GuiRounding as _;
+
+  let mut galley = Galley::concat(job, parts, pixels_per_point);
+  // `concat` rounds the x of each row to a pixel, and the layout of the whole job does not. A row that a wrap
+  // indents by a fraction of a pixel then keeps its x.
+  let xs = parts.iter().flat_map(|part| part.rows.iter().map(|row| row.pos.x));
+  for (row, x) in galley.rows.iter_mut().zip(xs) {
+    row.pos.x = x;
+  }
+  galley.mesh_bounds = galley
+    .rows
+    .iter()
+    .fold(egui::Rect::NOTHING, |bounds, row| bounds | row.visuals.mesh_bounds.translate(row.pos.to_vec2()));
+  // The rect of the whole job is the union of the rects of the parts, each at the y of its first row. egui rounds the
+  // rect of each part as it rounds the rect of the whole job, from the rows before it rounds them.
+  let mut rect = egui::Rect::ZERO;
+  let mut first_row = 0;
+  for part in parts {
+    if let (Some(placed), Some(own)) = (galley.rows.get(first_row), part.rows.first()) {
+      rect |= part.rect.translate(egui::vec2(0.0, placed.pos.y - own.pos.y));
+    }
+    first_row += part.rows.len();
+  }
+  // The y of a part is a whole pixel, which is not on the grid of the rounded rect at a fractional scale. egui rounds
+  // the bottom of the rect of the whole job from the height of its last row before it rounds that height, and the
+  // part holds only the rounded height, so at a fractional scale the bottom can differ by 1/32 point.
+  galley.rect = if galley.job.round_output_to_gui { rect.round_ui() } else { rect };
+  galley
+}
+
+/// The byte ends of the parts of `job` for [`shape`]: each part ends after a `\n` that ends a section, and holds at
+/// least [`PART_BYTES`], except the last. One end, the end of the text, when the job is not split.
+fn part_ends(job: &LayoutJob) -> Vec<usize> {
+  let len = job.text.len();
+  // A row limit counts the rows of the whole job, which the parts do not know.
+  if job.wrap.max_rows != usize::MAX - 1 || !job.break_on_newline || len < 2 * PART_BYTES {
+    return vec![len];
+  }
+  let mut ends = Vec::new();
+  let mut start = 0;
+  let mut previous_end = 0;
+  for section in &job.sections {
+    let (from, to) = (section.byte_range.start.0, section.byte_range.end.0);
+    // The sections of a job from `build_layout` follow each other. Another job is shaped whole.
+    if from != previous_end {
+      return vec![len];
+    }
+    previous_end = to;
+    // egui adds the right margin of the background of a section to the row after it, which a part does not know.
+    let margin = section.format.background_margin.right != 0;
+    if from < to && !margin && to - start >= PART_BYTES && to < len && job.text.as_bytes()[to - 1] == b'\n' {
+      ends.push(to);
+      start = to;
+    }
+  }
+  if previous_end != len {
+    return vec![len];
+  }
+  ends.push(len);
+  ends
+}
+
+/// `galley` without the empty row that egui adds after a text that ends with `\n`.
+fn without_last_empty_row(galley: Arc<Galley>) -> Arc<Galley> {
+  if !galley.rows.last().is_some_and(|row| row.glyphs.is_empty()) || galley.rows.len() < 2 {
+    return galley;
+  }
+  let mut galley = Arc::unwrap_or_clone(galley);
+  galley.rows.pop();
+  if let Some(last) = galley.rows.last() {
+    galley.rect.max.y = last.pos.y + last.size.y;
+  }
+  Arc::new(galley)
+}
+
 /// Build the [`LayoutJob`] of `tokens`: one styled section for each run of text, and the
 /// [`LayoutResult::segment_breaks`] of the tokens that the job leaves out.
 ///
@@ -671,7 +882,7 @@ pub fn build_layout(
           let lang = language.as_deref().unwrap_or(style_ref.default_code_language.as_str());
           let padded_text = pad_code_body(text);
 
-          let highlighted_job = highlight_code(ui, &padded_text, lang, code_font_size, code_theme);
+          let highlighted_job = inline_code_job(ui, text, &padded_text, lang, code_font_size, code_theme);
 
           let start_char = job.text.chars().count();
           // In a list item, every line starts at the x of the item text. The marker before the block, the empty
@@ -941,7 +1152,10 @@ mod syntect_code {
 
   #[cfg(not(feature = "extra_syntaxes"))]
   fn syntax_set() -> &'static SyntaxSet {
-    static SYNTAX_SET: LazyLock<SyntaxSet> = LazyLock::new(SyntaxSet::load_defaults_newlines);
+    static SYNTAX_SET: LazyLock<SyntaxSet> = LazyLock::new(|| {
+      crate::probe::scope!("md::load_syntaxes");
+      SyntaxSet::load_defaults_newlines()
+    });
     &SYNTAX_SET
   }
 
@@ -949,13 +1163,18 @@ mod syntect_code {
   /// to the syntect syntaxes.
   #[cfg(feature = "extra_syntaxes")]
   fn syntax_set() -> &'static SyntaxSet {
-    static SYNTAX_SET: LazyLock<SyntaxSet> = LazyLock::new(two_face::syntax::extra_newlines);
+    static SYNTAX_SET: LazyLock<SyntaxSet> = LazyLock::new(|| {
+      crate::probe::scope!("md::load_syntaxes");
+      two_face::syntax::extra_newlines()
+    });
     &SYNTAX_SET
   }
 
   fn theme_set() -> &'static syntect::highlighting::ThemeSet {
-    static THEME_SET: LazyLock<syntect::highlighting::ThemeSet> =
-      LazyLock::new(syntect::highlighting::ThemeSet::load_defaults);
+    static THEME_SET: LazyLock<syntect::highlighting::ThemeSet> = LazyLock::new(|| {
+      crate::probe::scope!("md::load_themes");
+      syntect::highlighting::ThemeSet::load_defaults()
+    });
     &THEME_SET
   }
 
@@ -1060,6 +1279,8 @@ mod syntect_code {
     padded_line: &str,
     font: &CodeFont,
   ) -> (ParseState, HighlightState) {
+    #[cfg(test)]
+    HIGHLIGHTED_LINES.set(HIGHLIGHTED_LINES.get() + 1);
     let mut h = HighlightLines::from_state(theme, highlight_state.clone(), parse_state.clone());
     match h.highlight_line(padded_line, ss) {
       Ok(ranges) => {
@@ -1076,6 +1297,12 @@ mod syntect_code {
     }
   }
 
+  #[cfg(test)]
+  thread_local! {
+    /// The number of lines that syntect highlighted on this thread.
+    static HIGHLIGHTED_LINES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+  }
+
   fn pad_unpadded_line_with_ending(unpadded_line_with_opt_nl: &str) -> String {
     if let Some(content) = unpadded_line_with_opt_nl.strip_suffix('\n') {
       let mut s = String::with_capacity(content.len() + 2);
@@ -1088,6 +1315,225 @@ mod syntect_code {
       s.push(' ');
       s.push_str(unpadded_line_with_opt_nl);
       s
+    }
+  }
+
+  /// Lines with the constructs of most languages, so that a preload prepares the rules that a code block uses
+  /// first: names, calls, numbers, strings, comments and blocks.
+  const PRELOAD_SAMPLE: &str = " fn main(n: u64) -> u64 {\n     let s = \"text\"; // comment\n     match n { 0 | 1 => 'c', _ => 2.5 }\n     /* block */ x = [1, 2] # comment\n }\n";
+
+  /// Load the syntaxes and the themes of syntect, and prepare the syntax of each language in `languages`, such as
+  /// `"rust"` or `"python"`.
+  ///
+  /// syntect prepares the syntax of a language the first time that it highlights the language, and that takes about
+  /// 10 ms. A label that shows the first code block in a language then takes one long frame. Call this function
+  /// once at the start of the app, on a thread other than the UI thread, with the languages that the app expects.
+  /// Each step happens once in a process. A label that needs a syntax while this function prepares it waits for it.
+  /// A language that syntect does not know is ignored.
+  pub fn preload_code_languages(languages: &[&str]) {
+    crate::probe::scope!("md::preload_code_languages");
+    let ss = syntax_set();
+    let theme = &theme_set().themes["base16-ocean.dark"];
+    for language in languages {
+      if let Some(syntax) = ss.find_syntax_by_token(effective_code_language(language)) {
+        let mut lines = HighlightLines::new(syntax, theme);
+        for line in PRELOAD_SAMPLE.lines() {
+          let _ = lines.highlight_line(line, ss);
+        }
+      }
+    }
+  }
+
+  /// The highlighted job of a code block in a galley, kept so that the next layout of the block, or of the block
+  /// with more lines, highlights only its new lines.
+  #[derive(Clone)]
+  struct InlineCodeEntry {
+    identity_hash: u64,
+    source: Arc<str>,
+    /// The byte length of the lines at the start of `source` that `frozen_job` holds. The padded body ends its
+    /// last line without a newline, so a line is frozen only when a line comes after it.
+    frozen_len: usize,
+    /// The syntect state after the frozen lines. `None` for a language that syntect does not know, whose entry
+    /// serves the same source only.
+    states: Option<(ParseState, HighlightState)>,
+    frozen_job: Arc<LayoutJob>,
+    job: Arc<LayoutJob>,
+    /// `Context::cumulative_pass_nr` of the last pass that used the entry.
+    used_in_pass: u64,
+  }
+
+  /// The code blocks that the labels of a context highlighted last, the newest at the end.
+  #[derive(Clone, Default)]
+  struct InlineCodeCache {
+    entries: Vec<InlineCodeEntry>,
+    /// The last pass that used the cache, and the pass before it that used it.
+    passes: (u64, u64),
+  }
+
+  /// The number of code blocks that an [`InlineCodeCache`] keeps in addition to the blocks of its last two passes.
+  ///
+  /// A layout reads the blocks of a document in order. A cache that dropped its oldest entry at a fixed length would
+  /// drop each block just before the next layout reads it, once a document has more blocks than that length. So the
+  /// cache keeps every entry of the last pass that used it, also when that pass was long ago, as before a pause in a
+  /// stream, and of the pass that uses it now. It drops the oldest of the others.
+  const INLINE_CODE_CACHE_LEN: usize = 32;
+
+  /// The line of `pad_code_body` for the source line `line`, without its line ending, as `str::lines` gives it.
+  fn padded_line(line: &str, newline: bool) -> String {
+    let mut padded = String::with_capacity(line.len() + 2);
+    padded.push(' ');
+    padded.push_str(line);
+    if newline {
+      padded.push('\n');
+    }
+    padded
+  }
+
+  /// The highlighted job of the code `text`, which is `highlight_code` of `padded`, the `pad_code_body` of
+  /// `text`. The labels of a context share the jobs of their last code blocks. The whole-document path lays out
+  /// the document again on each frame of a stream, so a block that does not change costs no highlight, and a
+  /// block that grows highlights its new lines only.
+  pub(crate) fn inline_code_job(
+    ui: &Ui,
+    text: &str,
+    padded: &str,
+    language: &str,
+    code_font_size: f32,
+    code_theme: CodeThemeArg<'_>,
+  ) -> LayoutJob {
+    use std::hash::{Hash, Hasher};
+    crate::probe::scope!("md::highlight");
+
+    let font = CodeFont::new(ui, code_font_size);
+    let dark_mode = ui.visuals().dark_mode;
+    let identity_hash = {
+      let mut hasher = std::collections::hash_map::DefaultHasher::new();
+      language.hash(&mut hasher);
+      code_font_size.to_bits().hash(&mut hasher);
+      font.bold.hash(&mut hasher);
+      dark_mode.hash(&mut hasher);
+      theme_identity_ptr(ui, code_theme).hash(&mut hasher);
+      hasher.finish()
+    };
+    let cache_id = egui::Id::unique("egui_markdown_inline_code");
+    let mut cache = ui.data_mut(|d| std::mem::take(d.get_temp_mut_or_default::<InlineCodeCache>(cache_id)));
+
+    // The entry of the same source, else the entry with the longest frozen start of `text`. An entry with no
+    // frozen line saves no highlight, so it serves its own source only.
+    let found =
+      cache.entries.iter().rposition(|e| e.identity_hash == identity_hash && e.source.as_ref() == text).or_else(|| {
+        let extends = |e: &InlineCodeEntry| {
+          e.identity_hash == identity_hash
+            && e.states.is_some()
+            && e.frozen_len > 0
+            && text.len() > e.frozen_len
+            && text.as_bytes()[..e.frozen_len] == e.source.as_bytes()[..e.frozen_len]
+        };
+        cache.entries.iter().enumerate().filter(|(_, e)| extends(e)).max_by_key(|(_, e)| e.frozen_len).map(|(i, _)| i)
+      });
+    let previous = found.map(|i| cache.entries.remove(i));
+
+    let entry = match previous {
+      Some(entry) if entry.source.as_ref() == text => entry,
+      previous => {
+        let ss = syntax_set();
+        let installed = crate::theme::code_theme(ui.ctx(), dark_mode);
+        let syn_theme = resolve_syntect_theme(dark_mode, code_theme, &installed);
+        match ss.find_syntax_by_token(effective_code_language(language)) {
+          Some(syntax) => extend_inline_code(previous, text, identity_hash, syntax, syn_theme, ss, &font),
+          None => {
+            let job = Arc::new(highlight_code(ui, padded, language, code_font_size, code_theme));
+            InlineCodeEntry {
+              identity_hash,
+              source: Arc::from(text),
+              frozen_len: 0,
+              states: None,
+              frozen_job: Arc::default(),
+              job,
+              used_in_pass: 0,
+            }
+          }
+        }
+      }
+    };
+    let job = (*entry.job).clone();
+    let pass = ui.ctx().cumulative_pass_nr();
+    if cache.passes.0 != pass {
+      cache.passes = (pass, cache.passes.0);
+    }
+    cache.entries.push(InlineCodeEntry { used_in_pass: pass, ..entry });
+    let kept = |e: &InlineCodeEntry| e.used_in_pass == cache.passes.0 || e.used_in_pass == cache.passes.1;
+    let mut others = cache.entries.iter().filter(|e| !kept(e)).count();
+    let mut entries = std::mem::take(&mut cache.entries);
+    entries.retain(|e| {
+      let drop = others > INLINE_CODE_CACHE_LEN && !kept(e);
+      others -= usize::from(drop);
+      !drop
+    });
+    cache.entries = entries;
+    ui.data_mut(|d| d.insert_temp(cache_id, cache));
+    job
+  }
+
+  /// The entry of `text`, from the frozen lines of `previous` when it has them, with each new line highlighted.
+  fn extend_inline_code(
+    previous: Option<InlineCodeEntry>,
+    text: &str,
+    identity_hash: u64,
+    syntax: &syntect::parsing::SyntaxReference,
+    syn_theme: &syntect::highlighting::Theme,
+    ss: &SyntaxSet,
+    font: &CodeFont,
+  ) -> InlineCodeEntry {
+    let (mut frozen_len, (mut parse_state, mut highlight_state), mut frozen_job) = match previous {
+      Some(InlineCodeEntry { frozen_len, states: Some(states), frozen_job, .. }) => {
+        (frozen_len, states, Arc::unwrap_or_clone(frozen_job))
+      }
+      _ => {
+        let highlighter = Highlighter::new(syn_theme);
+        let states = (ParseState::new(syntax), HighlightState::new(&highlighter, ScopeStack::new()));
+        (0, states, LayoutJob { text: String::new(), ..Default::default() })
+      }
+    };
+    // Freeze each line that a line comes after, as `str::lines` splits the text.
+    while let Some(newline) = text[frozen_len..].find('\n').map(|i| frozen_len + i) {
+      if newline + 1 == text.len() {
+        break;
+      }
+      let line = &text[frozen_len..newline];
+      let line = line.strip_suffix('\r').unwrap_or(line);
+      (parse_state, highlight_state) = highlight_padded_line_into(
+        syn_theme,
+        &parse_state,
+        &highlight_state,
+        ss,
+        &mut frozen_job,
+        &padded_line(line, true),
+        font,
+      );
+      frozen_len = newline + 1;
+    }
+    // The last line, without its line ending. An empty block is one empty line, as `pad_code_body` makes it.
+    let tail = &text[frozen_len..];
+    let tail = tail.strip_suffix('\n').map_or(tail, |line| line.strip_suffix('\r').unwrap_or(line));
+    let mut job = frozen_job.clone();
+    let _ = highlight_padded_line_into(
+      syn_theme,
+      &parse_state,
+      &highlight_state,
+      ss,
+      &mut job,
+      &padded_line(tail, false),
+      font,
+    );
+    InlineCodeEntry {
+      identity_hash,
+      source: Arc::from(text),
+      frozen_len,
+      states: Some((parse_state, highlight_state)),
+      frozen_job: Arc::new(frozen_job),
+      job: Arc::new(job),
+      used_in_pass: 0,
     }
   }
 
@@ -1312,6 +1758,94 @@ mod syntect_code {
     use egui::{vec2, Context, RawInput, Rect, UiBuilder};
     use std::fmt::Write as _;
 
+    /// The number of lines that syntect highlights in a layout of `markdown` on the whole-document path.
+    fn lines_highlighted_by_layout(ctx: &Context, markdown: &str) -> usize {
+      let tokens = crate::parse(markdown).tokens;
+      let mut lines = 0;
+      let mut output = ctx.run_ui(RawInput::default(), |ui| {
+        HIGHLIGHTED_LINES.set(0);
+        let style = crate::MarkdownStyle::default();
+        let font = FontId::proportional(14.0);
+        let _ = crate::layout::build_layout(
+          ui,
+          &tokens,
+          font,
+          Color32::WHITE,
+          None,
+          f32::INFINITY,
+          false,
+          None,
+          false,
+          &style,
+          None,
+        );
+        lines = HIGHLIGHTED_LINES.get();
+      });
+      output.textures_delta.clear();
+      lines
+    }
+
+    /// The whole-document path lays out the document again on each frame of a stream. A code block that grows by
+    /// a line then highlights only its new line and the line before it, and a code block that does not change
+    /// highlights no line.
+    #[test]
+    fn a_growing_code_block_highlights_only_its_new_lines() {
+      let ctx = Context::default();
+      let body = growing_body(200);
+      let before = format!("Intro.\n\n```rust\nfn a() {{}}\n```\n\nMore.\n\n```rust\n{body}```\n");
+      lines_highlighted_by_layout(&ctx, &before);
+      let grown = format!("{}    log.insert(seq)\n```\n", before.strip_suffix("```\n").unwrap());
+      let lines = lines_highlighted_by_layout(&ctx, &grown);
+      assert!(lines <= 2, "a layout after one new line highlighted {lines} lines");
+    }
+
+    /// A document with more code blocks than the cache keeps beside the blocks of a pass highlights each block once.
+    /// A layout reads the blocks in order, so a cache that dropped its oldest entry would drop each block just
+    /// before the next layout reads it.
+    #[test]
+    fn more_code_blocks_than_the_cache_keeps_highlight_once() {
+      let blocks = INLINE_CODE_CACHE_LEN + 8;
+      let mut markdown = String::new();
+      for b in 0..blocks {
+        let _ = write!(markdown, "Para {b}.\n\n```rust\nfn f{b}() {{\n    let x = {b};\n}}\n```\n\n");
+      }
+      let ctx = Context::default();
+      let lines: Vec<usize> = (0..3).map(|_| lines_highlighted_by_layout(&ctx, &markdown)).collect();
+      assert_eq!(lines, [blocks * 3, 0, 0], "the lines that each layout highlighted");
+    }
+
+    /// A preload prepares syntaxes and changes no highlight. It ignores a language that syntect does not know.
+    #[test]
+    fn a_preload_changes_no_highlight() {
+      let ctx = Context::default();
+      let mut output = ctx.run_ui(RawInput::default(), |ui| {
+        let code = " fn main() {\n     let s = \"text\"; // comment\n }";
+        let before = highlight_code(ui, code, "python", 14.0, None);
+        preload_code_languages(&["python", "no-such-language"]);
+        assert_eq!(highlight_code(ui, code, "python", 14.0, None), before);
+      });
+      output.textures_delta.clear();
+    }
+
+    /// The cached job of each prefix of a code block, streamed a byte at a time, is the job of a highlight of the
+    /// whole prefix. The code has a comment over several lines, a string, blank lines and `\r\n` line endings.
+    #[test]
+    fn the_cached_job_of_a_streamed_code_block_matches_a_full_highlight() {
+      let code = "/* a comment\r\n over lines */\nfn main() {\n\n    let s = \"text\";\r\n}\n\n";
+      let ctx = Context::default();
+      let mut output = ctx.run_ui(RawInput::default(), |ui| {
+        for language in ["rust", "no-such-language"] {
+          for end in (0..=code.len()).filter(|&end| code.is_char_boundary(end)) {
+            let text = &code[..end];
+            let padded = crate::layout::pad_code_body(text);
+            let cached = inline_code_job(ui, text, &padded, language, 14.0, None);
+            assert_eq!(cached, highlight_code(ui, &padded, language, 14.0, None), "{language} {text:?}");
+          }
+        }
+      });
+      output.textures_delta.clear();
+    }
+
     fn growing_body(n: usize) -> String {
       let mut body = String::from("fn claim(log: &Log, seq: u64) -> Result<(), ClaimError> {\n");
       for idx in 0..n {
@@ -1395,9 +1929,22 @@ mod syntect_code {
   }
 }
 #[cfg(feature = "syntax_highlighting")]
-pub use syntect_code::highlight_code;
+pub use syntect_code::preload_code_languages;
 #[cfg(feature = "syntax_highlighting")]
-pub(crate) use syntect_code::{scrolling_code_galley, theme_identity_ptr, StreamingCodeCache};
+pub(crate) use syntect_code::{inline_code_job, scrolling_code_galley, theme_identity_ptr, StreamingCodeCache};
+
+/// The highlighted job of the code `text`, whose `pad_code_body` is `padded`.
+#[cfg(not(feature = "syntax_highlighting"))]
+fn inline_code_job(
+  ui: &Ui,
+  _text: &str,
+  padded: &str,
+  language: &str,
+  code_font_size: f32,
+  code_theme: CodeThemeArg<'_>,
+) -> LayoutJob {
+  highlight_code(ui, padded, language, code_font_size, code_theme)
+}
 
 /// The [`LayoutJob`] of the code `body`, highlighted for `language` by the small built-in highlighter of
 /// `egui_extras`, because the crate has no `syntect`.
@@ -1441,6 +1988,169 @@ pub(crate) fn plain_code_theme(style: &egui::Style) -> egui_extras::syntax_highl
 #[cfg(test)]
 mod section_tests {
   use super::*;
+
+  /// A document with each example document, task lists, rules and rows that end in inline code.
+  fn long_document() -> String {
+    let mut doc = String::new();
+    for text in [
+      include_str!("../examples/markdown/showcase.md"),
+      include_str!("../examples/markdown/features.md"),
+      include_str!("../examples/markdown/code_blocks.md"),
+      include_str!("../examples/markdown/streaming.md"),
+      include_str!("../examples/markdown/readme.md"),
+      include_str!("../tests/fixtures/old_advanced.md"),
+    ] {
+      doc.push_str(text);
+      doc.push_str("\n\n- [x] done\n- [ ] open\n\n---\n\n");
+    }
+    for i in 0..60 {
+      let _ = std::fmt::Write::write_fmt(
+        &mut doc,
+        format_args!("Line {i} ends in `code {i}`  \nnext line with *em* `c`\n\n"),
+      );
+    }
+    doc
+  }
+
+  /// The difference between the galley that [`shape`] gives for `job` and the galley of the whole job, if any.
+  fn shape_differs(ui: &Ui, job: LayoutJob) -> Option<String> {
+    let whole = ui.fonts_mut(|f| f.layout_job(job.clone()));
+    let parts = shape(ui, job);
+    if parts.rows.len() != whole.rows.len() {
+      return Some(format!("{} rows, not {}", parts.rows.len(), whole.rows.len()));
+    }
+    for (i, (a, b)) in parts.rows.iter().zip(&whole.rows).enumerate() {
+      if (a.pos, a.size, a.ends_with_newline) != (b.pos, b.size, b.ends_with_newline) {
+        return Some(format!("row {i}: {:?} {:?}, not {:?} {:?}", a.pos, a.size, b.pos, b.size));
+      }
+      let glyphs = |row: &egui::epaint::text::PlacedRow| -> Vec<(char, egui::Pos2, f32)> {
+        row.glyphs.iter().map(|g| (g.chr, g.pos, g.line_height)).collect()
+      };
+      if glyphs(a) != glyphs(b) {
+        return Some(format!("the glyphs of row {i}"));
+      }
+    }
+    // At a fractional scale, egui rounds the bottom of the rect from a row height that it rounds after, and that
+    // the parts no longer hold. So the bottom can differ by one step of the grid of `GuiRounding`, 1/32 point.
+    let tolerance = if ui.ctx().pixels_per_point().fract() == 0.0 { 0.0 } else { 1.0 / 32.0 };
+    let off =
+      (parts.rect.min - whole.rect.min).abs().max_elem().max((parts.rect.max - whole.rect.max).abs().max_elem());
+    if off > tolerance + 1e-4 {
+      return Some(format!(
+        "the rect {:.5?} {:.5?}, not {:.5?} {:.5?}",
+        parts.rect.min, parts.rect.max, whole.rect.min, whole.rect.max
+      ));
+    }
+    if parts.mesh_bounds != whole.mesh_bounds {
+      return Some(format!("the mesh bounds {:?}, not {:?}", parts.mesh_bounds, whole.mesh_bounds));
+    }
+    (parts.text() != whole.text()).then(|| "the text".to_owned())
+  }
+
+  /// [`shape`] splits a long job in parts. The galley of the parts has the rows, the glyphs, the rect and the mesh
+  /// bounds of the galley of the whole job, at each scale, at each width and at each prefix of the text, as a stream
+  /// shows it. A fractional scale or width rounds the x of a row and the rect. At a fractional scale the bottom of
+  /// the rect can differ by 1/32 point, and at a whole scale it is the same.
+  #[test]
+  fn a_job_shaped_in_parts_matches_the_whole_job() {
+    let doc = long_document();
+    let mut failures = Vec::new();
+    let mut split = 0;
+    for pixels_per_point in [1.0, 1.25, 1.5, 1.75, 2.0, 0.8] {
+      let ctx = egui::Context::default();
+      ctx.set_pixels_per_point(pixels_per_point);
+      let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let style = MarkdownStyle::default();
+        let font = FontId::proportional(14.0);
+        let color = ui.visuals().text_color();
+        for end in [doc.len() / 3, doc.len() / 2 + 7, doc.len()] {
+          let end = (0..=end).rev().find(|&i| doc.is_char_boundary(i)).unwrap();
+          let markdown = crate::parse(&doc[..end]);
+          for width in [f32::INFINITY, 300.0, 173.3, 90.0] {
+            let mut job =
+              build_layout(ui, &markdown.tokens, font.clone(), color, None, width, false, None, false, &style, None)
+                .job;
+            job.wrap.max_width = width;
+            split += usize::from(part_ends(&job).len() > 1);
+            if let Some(failure) = shape_differs(ui, job) {
+              failures.push(format!("scale {pixels_per_point}, {end} bytes, width {width}: {failure}"));
+            }
+          }
+        }
+      });
+      output.textures_delta.clear();
+    }
+    assert!(split >= 60, "the test needs jobs that shape splits, and {split} were split");
+    assert!(failures.is_empty(), "{} failures, the first: {:#?}", failures.len(), &failures[..failures.len().min(5)]);
+  }
+
+  /// egui adds the right margin of the background of a section to the row after it. [`shape`] does not split after
+  /// such a section, as a `map_job` that marks each row in a color with a margin makes.
+  #[test]
+  fn a_job_with_background_margins_shaped_in_parts_matches_the_whole_job() {
+    let doc = long_document();
+    let ctx = egui::Context::default();
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+      let style = MarkdownStyle::default();
+      let font = FontId::proportional(14.0);
+      let color = ui.visuals().text_color();
+      let markdown = crate::parse(&doc);
+      for width in [f32::INFINITY, 300.0] {
+        let mut job =
+          build_layout(ui, &markdown.tokens, font.clone(), color, None, width, false, None, false, &style, None).job;
+        job.wrap.max_width = width;
+        for section in &mut job.sections {
+          if job.text[section.byte_range.as_usize()].ends_with('\n') {
+            section.format.background = Color32::YELLOW;
+            section.format.background_margin = egui::Margin::symmetric(4, 0);
+          }
+        }
+        assert_eq!(shape_differs(ui, job), None, "width {width}");
+      }
+    });
+    output.textures_delta.clear();
+  }
+
+  /// A long job that does not change gets the galley of the last pass, and a job that grows after a pause reuses the
+  /// parts before its end, also when egui dropped their galleys from its own cache.
+  #[test]
+  fn a_long_job_that_does_not_change_keeps_its_galley() {
+    let doc = long_document();
+    let ctx = egui::Context::default();
+    let galley_of = |text: &str| {
+      let mut galley = None;
+      let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let markdown = crate::parse(text);
+        let style = MarkdownStyle::default();
+        let color = ui.visuals().text_color();
+        let mut job = build_layout(
+          ui,
+          &markdown.tokens,
+          FontId::proportional(14.0),
+          color,
+          None,
+          300.0,
+          false,
+          None,
+          false,
+          &style,
+          None,
+        )
+        .job;
+        job.wrap.max_width = 300.0;
+        galley = Some(shape(ui, job));
+      });
+      output.textures_delta.clear();
+      galley.unwrap()
+    };
+    let first = galley_of(&doc);
+    for _ in 0..3 {
+      assert!(Arc::ptr_eq(&first, &galley_of(&doc)), "a pass with the same job shaped it again");
+    }
+    let grown = galley_of(&format!("{doc}More text."));
+    let shared = grown.rows.iter().zip(&first.rows).filter(|(a, b)| Arc::ptr_eq(&a.row, &b.row)).count();
+    assert!(shared * 10 >= first.rows.len() * 9, "{shared} of {} rows are the rows before the pause", first.rows.len());
+  }
 
   /// Without `syntect`, a code block in a language that `egui_extras` knows still has colors.
   #[cfg(not(feature = "syntax_highlighting"))]

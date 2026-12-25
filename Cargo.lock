@@ -1240,6 +1240,7 @@ dependencies = [
  "egui_markdown_style",
  "env_logger",
  "image",
+ "profiling",
  "pulldown-cmark",
  "serde_json",
  "syntect",
