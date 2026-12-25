@@ -1252,13 +1252,24 @@ mod syntect_code {
     states: Option<(ParseState, HighlightState)>,
     frozen_job: Arc<LayoutJob>,
     job: Arc<LayoutJob>,
+    /// `Context::cumulative_pass_nr` of the last pass that used the entry.
+    used_in_pass: u64,
   }
 
   /// The code blocks that the labels of a context highlighted last, the newest at the end.
   #[derive(Clone, Default)]
-  struct InlineCodeCache(Vec<InlineCodeEntry>);
+  struct InlineCodeCache {
+    entries: Vec<InlineCodeEntry>,
+    /// The last pass that used the cache, and the pass before it that used it.
+    passes: (u64, u64),
+  }
 
-  /// The number of code blocks that an [`InlineCodeCache`] keeps.
+  /// The number of code blocks that an [`InlineCodeCache`] keeps in addition to the blocks of its last two passes.
+  ///
+  /// A layout reads the blocks of a document in order. A cache that dropped its oldest entry at a fixed length would
+  /// drop each block just before the next layout reads it, once a document has more blocks than that length. So the
+  /// cache keeps every entry of the last pass that used it, also when that pass was long ago, as before a pause in a
+  /// stream, and of the pass that uses it now. It drops the oldest of the others.
   const INLINE_CODE_CACHE_LEN: usize = 32;
 
   /// The line of `pad_code_body` for the source line `line`, without its line ending, as `str::lines` gives it.
@@ -1304,7 +1315,7 @@ mod syntect_code {
     // The entry of the same source, else the entry with the longest frozen start of `text`. An entry with no
     // frozen line saves no highlight, so it serves its own source only.
     let found =
-      cache.0.iter().rposition(|e| e.identity_hash == identity_hash && e.source.as_ref() == text).or_else(|| {
+      cache.entries.iter().rposition(|e| e.identity_hash == identity_hash && e.source.as_ref() == text).or_else(|| {
         let extends = |e: &InlineCodeEntry| {
           e.identity_hash == identity_hash
             && e.states.is_some()
@@ -1312,9 +1323,9 @@ mod syntect_code {
             && text.len() > e.frozen_len
             && text.as_bytes()[..e.frozen_len] == e.source.as_bytes()[..e.frozen_len]
         };
-        cache.0.iter().enumerate().filter(|(_, e)| extends(e)).max_by_key(|(_, e)| e.frozen_len).map(|(i, _)| i)
+        cache.entries.iter().enumerate().filter(|(_, e)| extends(e)).max_by_key(|(_, e)| e.frozen_len).map(|(i, _)| i)
       });
-    let previous = found.map(|i| cache.0.remove(i));
+    let previous = found.map(|i| cache.entries.remove(i));
 
     let entry = match previous {
       Some(entry) if entry.source.as_ref() == text => entry,
@@ -1333,16 +1344,27 @@ mod syntect_code {
               states: None,
               frozen_job: Arc::default(),
               job,
+              used_in_pass: 0,
             }
           }
         }
       }
     };
     let job = (*entry.job).clone();
-    cache.0.push(entry);
-    if cache.0.len() > INLINE_CODE_CACHE_LEN {
-      cache.0.remove(0);
+    let pass = ui.ctx().cumulative_pass_nr();
+    if cache.passes.0 != pass {
+      cache.passes = (pass, cache.passes.0);
     }
+    cache.entries.push(InlineCodeEntry { used_in_pass: pass, ..entry });
+    let kept = |e: &InlineCodeEntry| e.used_in_pass == cache.passes.0 || e.used_in_pass == cache.passes.1;
+    let mut others = cache.entries.iter().filter(|e| !kept(e)).count();
+    let mut entries = std::mem::take(&mut cache.entries);
+    entries.retain(|e| {
+      let drop = others > INLINE_CODE_CACHE_LEN && !kept(e);
+      others -= usize::from(drop);
+      !drop
+    });
+    cache.entries = entries;
     ui.data_mut(|d| d.insert_temp(cache_id, cache));
     job
   }
@@ -1405,6 +1427,7 @@ mod syntect_code {
       states: Some((parse_state, highlight_state)),
       frozen_job: Arc::new(frozen_job),
       job: Arc::new(job),
+      used_in_pass: 0,
     }
   }
 
@@ -1668,6 +1691,21 @@ mod syntect_code {
       let grown = format!("{}    log.insert(seq)\n```\n", before.strip_suffix("```\n").unwrap());
       let lines = lines_highlighted_by_layout(&ctx, &grown);
       assert!(lines <= 2, "a layout after one new line highlighted {lines} lines");
+    }
+
+    /// A document with more code blocks than the cache keeps beside the blocks of a pass highlights each block once.
+    /// A layout reads the blocks in order, so a cache that dropped its oldest entry would drop each block just
+    /// before the next layout reads it.
+    #[test]
+    fn more_code_blocks_than_the_cache_keeps_highlight_once() {
+      let blocks = INLINE_CODE_CACHE_LEN + 8;
+      let mut markdown = String::new();
+      for b in 0..blocks {
+        let _ = write!(markdown, "Para {b}.\n\n```rust\nfn f{b}() {{\n    let x = {b};\n}}\n```\n\n");
+      }
+      let ctx = Context::default();
+      let lines: Vec<usize> = (0..3).map(|_| lines_highlighted_by_layout(&ctx, &markdown)).collect();
+      assert_eq!(lines, [blocks * 3, 0, 0], "the lines that each layout highlighted");
     }
 
     /// A preload prepares syntaxes and changes no highlight. It ignores a language that syntect does not know.
